@@ -1,23 +1,22 @@
 # ios-use
 
-ios-use is an experimental iPhone agent. It runs language models on device to read screens and control supported apps. It can create notes, set timers, plan routes and compare ride estimates.
+ios-use is an experimental computer-use agent for iPhone. It uses Apple’s UI testing frameworks to open other apps, read their screens, tap controls and type text. Both model inference and UI control run on the phone.
 
-> Compare Uber, Lyft and Waymo from Ferry Building, San Francisco to San Francisco City Hall.
+## How it works
 
-On one iPhone, ios-use opened all three apps, verified the route and ranked the fares in [40, 41 and 41 seconds](RESULTS.md#repeated-live-comparisons-with-qwen35-4b) across three consecutive runs. It cannot book or pay for rides.
+The [Objective-C driver](App/Session.m) loads XCTest and XCUIAutomation from the developer disk image and opens an `XCTRunnerDaemonSession`. iOS must authorize the session. A [time-limited background task](App/LiveAgent.swift) keeps the agent running while another app is in front.
 
-## Architecture
+Here’s what happens when you ask **“Switch to the Stopwatch tab in Clock.”**
 
-| Stage | Implementation |
-| --- | --- |
-| Plan | [LiveAgent](App/LiveAgent.swift) parses direct commands in Swift. For other requests, Apple Intelligence or [Qwen via llama.cpp](App/Qwen.swift) selects from a fixed set of tools. Qwen3.5 can [chain tools](Live/Objective.swift) using prior results. |
-| Execute | Swift validates tool arguments and calls native APIs or an [Objective-C driver](App/Session.m) built on XCTest and XCUIAutomation. The model cannot tap arbitrary coordinates. |
-| Verify | The driver checks the foreground app. [App-specific checks](App/Screen.m) use repeated accessibility reads and Apple Vision OCR to verify results. |
+1. **Read.** The driver launches Clock by bundle ID, verifies the foreground process and snapshots its accessibility tree. It extracts each tab’s label, bounds and selection state.
+2. **Choose.** [Qwen3.5](App/Qwen.swift) runs locally via llama.cpp and returns a tab ID. [Swift](Live/TabNavigation.swift) checks that the ID matches the one tab named in the request.
+3. **Tap.** The driver rechecks the app and button bounds, then sends a tap through XCTest. The model never supplies tap coordinates.
+4. **Verify.** Two fresh snapshots must show Stopwatch selected. If nothing changed, the agent can retry once. With the optional vision projector, it first reviews a crop of the tab bar.
 
 ## Caveats
 
-Cross-app control requires a developer-signed build, iOS authorization and undocumented interfaces. Layout changes and non-English labels can break workflows. A screen can change between a check and a tap.
+- Cross-app control requires a developer-signed build and undocumented iOS interfaces. iOS can suspend the app mid-task.
+- Only [specific workflows](Live/README.md) are supported. Layout changes can break them, and the screen can change between verification and input.
+- Apple Maps and ride providers receive route details. Web searches go to Exa.
 
-Inference runs locally. Apple Maps and ride providers receive route details. Web searches go to Exa.
-
-[Setup](scripts/README.md) · [Supported tasks](Live/README.md) · [Models](MODELS.md) · [Benchmarks](Sim/README.md) · [Device results](RESULTS.md)
+[Setup](scripts/README.md) · [Models](MODELS.md) · [Live ride comparison](RESULTS.md#repeated-live-comparisons-with-qwen35-4b) · [Benchmarks](Sim/README.md)
