@@ -83,9 +83,10 @@ extension KeypadTests {
             let send = app.buttons["live.go"]
             XCTAssertTrue(send.wait(for:\.isEnabled,toEqual:true,timeout:3))
             XCTAssertEqual(input.value as? String,text)
+            XCTAssertTrue(send.wait(for:\.isHittable,toEqual:true,timeout:3))
             XCTAssertEqual(send.frame.width,44,accuracy:1)
             XCTAssertGreaterThanOrEqual(send.frame.minX,input.frame.maxX)
-            send.tap()
+            send.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
             if !app.staticTexts[text].waitForExistence(timeout:5) {
                 add(XCTAttachment(screenshot:app.screenshot()))
                 XCTFail("Sent message missing in conversation")

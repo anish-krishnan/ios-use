@@ -23,6 +23,16 @@
 - (id)screenshot;
 - (UIImage *)image;
 - (id)accessibilityInterface;
+- (instancetype)initWithBundleIdentifier:(NSString *)identifier;
+- (id)tabBars;
+- (id)buttons;
+- (id)matchingIdentifier:(NSString *)identifier;
+- (NSUInteger)count;
+- (id)firstMatch;
+- (BOOL)isHittable;
+- (BOOL)isEnabled;
+- (NSString *)label;
+- (void)tap;
 - (id)accessibilityElementForElementAtPoint:(CGPoint)point error:(NSError **)error;
 - (id)hitTestElement:(id)element withPoint:(CGPoint)point error:(NSError **)error;
 - (NSArray *)activeApplications;
@@ -512,7 +522,7 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
         id found = nil;
         if ([(id)ax respondsToSelector:@selector(accessibilityElementForElementAtPoint:error:)])
             found = [ax accessibilityElementForElementAtPoint:point error:&error];
-        else if ([(id)ax respondsToSelector:@selector(hitTestElement:withPoint:error:)])
+        if (!found && !error && [(id)ax respondsToSelector:@selector(hitTestElement:withPoint:error:)])
             found = [ax hitTestElement:front withPoint:point error:&error];
         return error ? nil : found;
     });
@@ -526,11 +536,29 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
     return nil;
 }
 
+// A floating tab can cover cells in a scrolling list. When point-level
+// hit testing is unavailable, ask XCUI for the actual tab button and use
+// its semantic tap. Never fall back from a failed hit test to a raw point.
+- (id<TestingSurface>)clockButton:(NSString *)title frame:(CGRect)frame {
+    return boundedRead(^id{
+        id<TestingSurface> app = [(id<TestingSurface>)[NSClassFromString(@"XCUIApplication") alloc] initWithBundleIdentifier:clockBundle];
+        id<TestingSurface> bars = [app tabBars];
+        id<TestingSurface> buttons = [bars buttons];
+        id<TestingSurface> choices = [buttons matchingIdentifier:title];
+        if (choices.count != 1) return nil;
+        id<TestingSurface> button = [choices firstMatch];
+        if (!button || button.elementType != 9 || ![button.label isEqual:title] ||
+            !CGRectEqualToRect(button.frame,frame) || !button.isEnabled || !button.isHittable) return nil;
+        return button;
+    });
+}
+
 - (NSString *)selectTab:(NSString *)bundle title:(NSString *)title {
     @try {
         if (![bundle isEqual:clockBundle] || ![_lastVerified isEqual:bundle] || !_lastPID ||
             !title.length || title.length > 80 || NSThread.isMainThread) return @"blocked";
         CGRect prior = CGRectZero;
+        id<TestingSurface> semanticButton = nil;
         double observed = 0;
         for (int i=0; i<2; i++) {
             if (i) [NSThread sleepForTimeInterval:0.2];
@@ -542,12 +570,23 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
             CGRect target = CGRectZero;
             NSDictionary *page = clockPage(root,NULL,title,&target);
             if (page[@"error"]) return page[@"error"];
+            id<TestingSurface> currentButton = nil;
             if ([page[@"verifyHit"] boolValue]) {
                 NSString *issue = [self verifyClockTarget:target title:title front:front];
-                if (issue) return issue;
+                if ([issue isEqual:@"hit test unavailable"]) {
+                    currentButton = [self clockButton:title frame:target];
+                    if (!currentButton) return @"no hittable Clock tab";
+                } else if (issue) return issue;
             }
+            if (i && (semanticButton != nil) != (currentButton != nil)) return @"changed";
+            semanticButton = currentButton;
             if (i && !CGRectEqualToRect(target,prior)) return @"changed";
             prior = target;
+        }
+        if (semanticButton) {
+            if (![self soleApp:clockBundle pid:_lastPID] || ![self allowed] || clockNow()-observed > 1.5) return @"focus";
+            [semanticButton tap];
+            return @"sent";
         }
         return [self dispatchCheckedOption:prior observed:observed];
     } @catch (NSException *e) { return @"unsupported"; }
