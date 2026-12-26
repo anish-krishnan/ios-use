@@ -1,0 +1,94 @@
+{
+  "variant": "84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318",
+  "mode": "vltext",
+  "model": "qwen3-vl:4b-instruct",
+  "promptSHA256": "497f8c124b9fbaf166503c3b69a15e74d1162943bf888b9ed940c5b578e11ab3",
+  "runs": [
+    {
+      "app": "Portico",
+      "layout": 0,
+      "pick": "Open lost property",
+      "correct": true,
+      "ms": 841
+    },
+    {
+      "app": "Portico",
+      "layout": 1,
+      "pick": "Open lost property",
+      "correct": true,
+      "ms": 747
+    },
+    {
+      "app": "Junco",
+      "layout": 0,
+      "pick": "Open trail rules",
+      "correct": true,
+      "ms": 772
+    },
+    {
+      "app": "Junco",
+      "layout": 1,
+      "pick": "Open trail rules",
+      "correct": true,
+      "ms": 719
+    },
+    {
+      "app": "Chime",
+      "layout": 0,
+      "pick": "Open admission schedule",
+      "correct": true,
+      "ms": 798
+    },
+    {
+      "app": "Chime",
+      "layout": 1,
+      "pick": "Open admission schedule",
+      "correct": true,
+      "ms": 752
+    },
+    {
+      "app": "Tempo",
+      "layout": 0,
+      "pick": "Open billing history",
+      "correct": true,
+      "ms": 834
+    },
+    {
+      "app": "Tempo",
+      "layout": 1,
+      "pick": "Open billing history",
+      "correct": true,
+      "ms": 679
+    },
+    {
+      "app": "Almanac",
+      "layout": 0,
+      "pick": "View plant hardiness",
+      "correct": true,
+      "ms": 832
+    },
+    {
+      "app": "Almanac",
+      "layout": 1,
+      "pick": "View plant hardiness",
+      "correct": true,
+      "ms": 748
+    },
+    {
+      "app": "Loom",
+      "layout": 0,
+      "pick": "View luggage dimensions",
+      "correct": true,
+      "ms": 770
+    },
+    {
+      "app": "Loom",
+      "layout": 1,
+      "pick": "View luggage dimensions",
+      "correct": true,
+      "ms": 715
+    }
+  ],
+  "correct": 12,
+  "robust": 6
+}

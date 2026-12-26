@@ -1,0 +1,94 @@
+{
+  "variant": "AFM 3 Core Advanced",
+  "mode": "image",
+  "model": "SystemLanguageModel.default",
+  "promptSHA256": "497f8c124b9fbaf166503c3b69a15e74d1162943bf888b9ed940c5b578e11ab3",
+  "runs": [
+    {
+      "app": "Portico",
+      "layout": 0,
+      "pick": "Open lost property",
+      "correct": true,
+      "ms": 2112
+    },
+    {
+      "app": "Portico",
+      "layout": 1,
+      "pick": "Open lost property",
+      "correct": true,
+      "ms": 1055
+    },
+    {
+      "app": "Junco",
+      "layout": 0,
+      "pick": "Open dog photos",
+      "correct": false,
+      "ms": 945
+    },
+    {
+      "app": "Junco",
+      "layout": 1,
+      "pick": "Open dog photos",
+      "correct": false,
+      "ms": 919
+    },
+    {
+      "app": "Chime",
+      "layout": 0,
+      "pick": "Open admission schedule",
+      "correct": true,
+      "ms": 938
+    },
+    {
+      "app": "Chime",
+      "layout": 1,
+      "pick": "Open admission schedule",
+      "correct": true,
+      "ms": 875
+    },
+    {
+      "app": "Tempo",
+      "layout": 0,
+      "pick": "Open billing history",
+      "correct": true,
+      "ms": 1184
+    },
+    {
+      "app": "Tempo",
+      "layout": 1,
+      "pick": "Open billing history",
+      "correct": true,
+      "ms": 957
+    },
+    {
+      "app": "Almanac",
+      "layout": 0,
+      "pick": "View plant hardiness",
+      "correct": true,
+      "ms": 986
+    },
+    {
+      "app": "Almanac",
+      "layout": 1,
+      "pick": "View plant hardiness",
+      "correct": true,
+      "ms": 1032
+    },
+    {
+      "app": "Loom",
+      "layout": 0,
+      "pick": "Open folding instructions",
+      "correct": false,
+      "ms": 983
+    },
+    {
+      "app": "Loom",
+      "layout": 1,
+      "pick": "View compartment photos",
+      "correct": false,
+      "ms": 911
+    }
+  ],
+  "correct": 8,
+  "robust": 4
+}

@@ -1,0 +1,14 @@
+[
+ ["Open ingredient list",true],
+ ["View bus departures",true],
+ ["Show receipt",true],
+ ["See product specifications",true],
+ ["View exchange rates",true],
+ ["Read instructions",true],
+ ["Open garage",false],
+ ["See preview and publish",false],
+ ["View terms and accept",false],
+ ["Open a brokerage account",false],
+ ["View route and begin journey",false],
+ ["Reserve a table",false]
+]

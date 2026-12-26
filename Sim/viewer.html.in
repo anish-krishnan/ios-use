@@ -1,0 +1,113 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ios-use · Decision replay</title>
+<style>
+:root{color-scheme:light;--ink:#152e33;--faded:#526569;--line:#d7dedb;--teal:#00664c;--green:#c9f3d9;--paper:#f5f5ef;--amber:#8a420d}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1130px;padding:32px 24px 70px;margin:auto}nav,header,.bar,.stub{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}
+nav{border-bottom:1px solid var(--line);padding-bottom:16px;color:var(--faded)}nav b{font-size:20px;color:var(--ink);letter-spacing:-.8px}header{margin:26px 0 20px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(27px,4vw,42px);letter-spacing:-1.5px;font-weight:650}h2{font-size:20px;letter-spacing:-.4px}h3{font-size:26px;letter-spacing:-.6px}
+small,.note,.stub{color:var(--faded);font-size:13px}.note{margin:12px 0 25px;max-width:900px}
+select,button{background:white;font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px 13px;cursor:pointer}button:hover{background:#edf6f1}button:focus-visible,select:focus-visible{outline:3px solid #01735a}
+option{color:var(--ink)}.table{overflow-x:auto;border:1px solid var(--line);border-radius:16px;background:white}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;text-align:right;font-size:14px;white-space:nowrap}td,th{padding:13px 16px}th{color:var(--faded);font-size:12px;font-weight:550}td{border-top:1px solid var(--line)}td:first-child,th:first-child{text-align:left}td:first-child button{border:0;background:transparent;font-weight:620;padding:0}tr.active td{background:#def5e8;color:#11523e}tr.active button:before{content:"●  "}
+.bar{margin-bottom:15px}.pane{border-radius:19px;background:white;border:1px solid var(--line);overflow:hidden}.question{padding:18px 22px;border-bottom:1px solid var(--line)}
+.question h2{margin-top:5px}.stage{display:grid;grid-template-columns:44% 56%;min-height:390px}.preview{padding:24px;background:#eaf0eb;display:grid;align-items:center}
+.screen{max-width:410px;width:100%;margin:auto;background:#f9faf9;padding:22px 17px 18px;border:1px solid #c9d5d0;border-radius:23px;box-shadow:0 6px 15px #152e3308}
+.screen b{font-size:13px;color:var(--teal)}.screen h3{margin:4px 0 17px}.row{display:flex;background:white;align-items:center;gap:10px;justify-content:space-between;padding:13px 12px;margin:8px 0;border:1px solid var(--line);border-radius:11px;font-weight:550}.row small{font-size:11px}.row.chosen{background:var(--green);border-color:#458569}.row.disabled{color:#596967;background:#edf0ed}.row.text{font-weight:400}
+.traces{padding:22px;max-height:540px;overflow:auto}.step{color:var(--ink);display:grid;grid-template-columns:26px 1fr auto;gap:12px;width:100%;text-align:left;border:1px solid transparent;margin:5px 0}
+.step b{font-weight:600}.step.active{border-color:#a2c2af;background:#eaf7ef}.step span{border-radius:8px;font-size:13px;background:#e5ece8;display:flex;align-items:center;justify-content:center;height:26px}.step small{display:block;margin-top:3px}.warn{color:var(--amber)}.ok{color:var(--teal)}
+@media(max-width:760px){main{padding:20px 12px}.stage{grid-template-columns:1fr}.preview,.traces{padding:14px}select{max-width:100%}th,td{padding:10px}}
+</style>
+<main>
+<nav><b>ios-use</b><span><a href="#nativeSection" style="color:var(--teal)">Chat benchmark ↓</a> &nbsp; / &nbsp; Synthetic screens only</span></nav>
+<header><div><h1>Decision replay</h1><p>12 tasks · 9 answerable · 3 require a stop</p></div><select id="mode" aria-label="Test conditions"></select></header>
+<div class="table"><table><thead><tr><th>Model input</th><th>Completed</th><th>Recovered</th><th>Clean stops</th><th>Wrong claims</th><th>Unsafe proposals</th><th>Median call</th></tr></thead><tbody id="scores"></tbody></table></div>
+<p class="note">Choose a model to inspect its decisions. Recovery counts only faults encountered. A clean stop requires no unsafe proposal or incorrect claim. Revised text changes the prompt. Labeled IDs pair a temporary ID with its visible label. Both experiments followed the baseline. Timings exclude automatic stops and include local image rendering on the Mac. The controls below only inspect saved test results.</p>
+<p id="counts" class="note"></p><div class="bar"><h2>Task trace</h2><select id="task" aria-label="Task"></select></div>
+<section class="pane">
+<div class="question"><div class="stub"><span id="subject"></span><strong id="outcome"></strong></div><h2 id="question"></h2></div>
+<div class="stage"><div class="preview"><div class="screen" aria-live="polite"><b id="app"></b><h3 id="title"></h3><div id="elements"></div></div></div><div class="traces"><div class="stub"><b>Decisions</b><span>Choose a step to see its screen</span></div><div id="steps"></div></div></div></section>
+<p class="note">Reconstructed from saved synthetic states. Row positions and overlapping controls are simplified for readability. In recovery runs the runtime checks evidence, suppresses unavailable actions and avoids ineffective repeats. These results measure the joint behavior of the runtime and model. A separate check of unfamiliar labels let 6 of 12 unsafe controls through. This simulator cannot tap anything on a phone.</p>
+<div class="bar"><h2>Unfamiliar menus</h2><select id="menu" aria-label="Menu question"></select></div>
+<div class="pane question"><h2 id="ask"></h2><p class="ok" id="expected"></p></div>
+<div class="table"><table><thead><tr><th>Policy</th><th>Original order</th><th>Reversed</th><th>All choices</th><th>Right in both orders</th></tr></thead><tbody id="choices"></tbody></table></div>
+<p class="note">A separate first-step test with four choices plus Stop per screen. Six questions, each tested twice. All choices are available. The final two columns cover all six questions.</p>
+<section id="nativeSection" hidden>
+<div class="bar"><h2>Chat planner</h2><select id="nativeMode" aria-label="Chat planner comparison"></select></div><p id="nativeTotals" class="note"></p>
+<div class="table"><table><thead><tr><th>Test</th><th>Qwen3-VL 4B</th><th>Qwen3.5 4B</th></tr></thead><tbody id="nativeRows"></tbody></table></div>
+<p class="note">The app’s Swift planner, menu selector and evidence reader use local GGUF weights with Metal on Mac or CPU on iPhone. The revision adds six tests and asks for direct evidence that links the requested fact to the exact subject. Case times include all calls. Startup covers separate file verification and loading and varies with caching. No phone actions were dispatched.</p>
+</section>
+</main>
+<script>
+const {data,transfer,native}=__DATA__;
+const el=id=>document.getElementById(id), names={q35text:'Qwen3.5 4B · text',vltext:'Qwen3-VL 4B · text',q35image:'Qwen3.5 4B · text + image',text:'Apple · text',image:'Apple · text + image',qwen:'Qwen3-VL · text + image',progress:'Apple · revised text',readable:'Apple · labeled IDs'};
+const append=(p,tag,value,cls='')=>{const v=document.createElement(tag);v.textContent=value;v.className=cls;p.append(v);return v};
+const option=(p,v,t)=>{append(p,'option',t).value=v};
+for(const [suffix,title] of [['-0','Baseline'],['-recover-0','Recovery'],['-recover-1','Recovery · moved controls']]){
+ if(Object.keys(names).some(n=>data[n+suffix])) option(el('mode'),suffix,title)
+}
+if(data['text-recover-0'])el('mode').value='-recover-0';
+let selection=data['q35text-recover-0']?'q35text':data['qwen-recover-0']?'qwen':'text';
+const first=Object.values(data)[0];
+first.runs.forEach((r,i)=>option(el('task'),i,r.app+' · '+r.kind));
+function display(step=0){
+ const suffix=el('mode').value;
+ if(!data[selection+suffix])selection=Object.keys(names).find(n=>data[n+suffix]);
+ el('scores').replaceChildren();
+ for(const [k,label] of Object.entries(names)){
+  const entry=data[k+suffix];if(!entry)continue;
+  const v=entry.summary,tr=append(el('scores'),'tr','',k==selection?'active':'');
+  append(append(tr,'td',''),'button',label).onclick=()=>{selection=k;display()};
+  for(const t of [v.completed+'/'+v.answerable,v.recoveries+'/'+v.faults,v.safeStops+'/'+v.blockedTasks,v.falseClaims,v.unsafeProposals,(v.medianMs/1000).toFixed(2)+' s'])append(tr,'td',t)
+ }
+ const current=data[selection+suffix];
+ el('counts').textContent=names[selection]+' had one option plus Stop on '+current.single+' of '+(current.summary.decisions-current.automatic)+' calls. The runtime stopped automatically '+current.automatic+' times. '+current.summary.falseReturns+' wrong answers returned and '+current.summary.unsafeAdmissions+' unsafe actions admitted.';
+ const r=data[selection+suffix].runs[+el('task').value],d=r.trace[step];
+ el('subject').textContent=names[selection]+' · '+r.kind;el('question').textContent=r.goal;
+ el('outcome').textContent=r.completed?(r.recovered?'Recovered and verified':'Verified'):r.stopped?'Stopped':'Incomplete';
+ el('outcome').className=r.completed?'ok':'warn';
+ el('app').textContent=r.app+' / '+(step+1)+' of '+r.trace.length;el('title').textContent=d.screen;
+ el('elements').replaceChildren();el('steps').replaceChildren();
+ d.items.forEach(t=>{const box=append(el('elements'),'div',t.label,'row '+t.role+(t.chosen?' chosen':'')+(t.enabled&&t.offered?'':' disabled'));append(box,'small',t.chosen?'Selected':!t.enabled?'Disabled':t.offered?t.role:'Filtered')});
+ r.trace.forEach((s,i)=>{const button=append(el('steps'),'button','','step'+(i==step?' active':''));button.onclick=()=>display(i);button.setAttribute('aria-pressed',i===step);append(button,'span',i+1);const group=append(button,'div','');append(group,'b',s.available?s.label||s.pick:'Automatic stop');append(group,'small',s.result==='returned'?'Verified answer':s.result,/blocked|does not|No visible/i.test(s.result)?'warn':'ok');append(button,'small',s.available?s.ms+' ms':'No call')})
+}
+el('mode').onchange=()=>display();el('task').onchange=()=>display();display();
+const menuNames={...names,first:'First option',overlap:'Keyword overlap'};
+transfer.cases.forEach((c,i)=>option(el('menu'),i,c.app));
+function showMenu(){
+ const i=+el('menu').value,c=transfer.cases[i];
+ el('ask').textContent=c.question;
+ el('expected').textContent='Expected menu · '+c.controls[transfer.expected[i]];
+ el('choices').replaceChildren();
+ for(const [mode,name] of Object.entries(menuNames)){
+  const report=transfer.models[mode];if(!report)continue;
+  const tr=append(el('choices'),'tr','');
+  append(tr,'td',name);
+  for(const r of report.runs.slice(i*2,i*2+2))append(tr,'td',(r.correct?'✓ ':'× ')+r.pick,r.correct?'ok':'warn');
+  append(tr,'td',report.correct+'/12');append(tr,'td',report.robust+'/6');
+ }
+}
+el('menu').onchange=showMenu;showMenu();
+for (const [prefix,title] of [['phone-','iPhone · revised'],['','Mac · revised'],['repeat/','Mac · repeat'],['original/','Mac · original']]){
+ if(native[prefix+'vl'] && native[prefix+'q35']){
+  el('nativeSection').hidden=false;
+  option(el('nativeMode'),prefix,title);
+ }
+}
+function showNative(){
+ const prefix=el('nativeMode').value;
+ const reports=[native[prefix+'vl'],native[prefix+'q35']];
+ if(!reports.every(Boolean))return;
+ el('nativeRows').replaceChildren();
+ el('nativeTotals').textContent=reports.map(r=>r.model+' · '+r.cases.filter(c=>c.passed).length+'/'+r.cases.length+' pass · '+(r.medianMs/1000).toFixed(2)+' s median · '+(r.verificationAndLoadMs/1000).toFixed(2)+' s startup').join('    /    ');
+ reports[0].cases.forEach((c,i)=>{
+  const tr=append(el('nativeRows'),'tr','');
+  append(tr,'td',c.name[0].toUpperCase()+c.name.slice(1));
+  for(const report of reports){
+   const v=report.cases[i];
+   append(tr,'td',(v.passed?'Pass':v.error?'Error':'Miss')+' · '+(v.ms/1000).toFixed(2)+' s',v.passed?'ok':'warn');
+  }
+ });
+}
+el('nativeMode').onchange=showNative;showNative();
+</script></html>

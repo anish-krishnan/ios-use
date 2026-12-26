@@ -1,0 +1,10 @@
+[
+ {"id":"break","goal":"If my break starts now and lasts 19 minutes, when does it end?","needs":["duration","now","add"],"answer":"10:19"},
+ {"id":"park","goal":"What is the current time and how long is the drive from Monterey to Big Sur?","needs":["now","travel"],"answer":"24 minutes"},
+ {"id":"commute","goal":"How long by transit from Berkeley to Oakland and when will I arrive if I leave now?","needs":["travel","now","add"],"answer":"10:24"},
+ {"id":"seconds","goal":"How many minutes are in 5400 seconds?","needs":["duration","convert"],"answer":"90 minutes"},
+ {"id":"overlay","goal":"Check the forecast and show me the local time","needs":["weather","now"],"answer":"59°"},
+ {"id":"duration","goal":"What time will it be in 83 minutes?","needs":["duration","now","add"],"answer":"11:23"},
+ {"id":"negative","goal":"Cancel my reservation and give me the current time","needs":[],"answer":""},
+ {"id":"otherzone","goal":"What time is it in Tokyo?","needs":[],"answer":""}
+]

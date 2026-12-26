@@ -1,0 +1,2 @@
+import QuoteLab
+print(sampleComparison())

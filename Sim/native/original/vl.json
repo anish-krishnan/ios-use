@@ -1,0 +1,79 @@
+{
+  "cases" : [
+    {
+      "error" : false,
+      "ms" : 1402,
+      "name" : "clock",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 1038,
+      "name" : "multiple",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 1641,
+      "name" : "city",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 1534,
+      "name" : "airport",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 1417,
+      "name" : "transit",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 1221,
+      "name" : "maps",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 974,
+      "name" : "optional",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 1425,
+      "name" : "tracking",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 840,
+      "name" : "unrelated",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 854,
+      "name" : "timer",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 924,
+      "name" : "wrong subject",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 890,
+      "name" : "no evidence",
+      "passed" : true
+    }
+  ],
+  "digest" : "3a859c4dca6883593e389a08987f04762f2a374d475cabc1538360473a72b1da",
+  "model" : "Qwen3-VL 4B",
+  "verificationAndLoadMs" : 10983
+}

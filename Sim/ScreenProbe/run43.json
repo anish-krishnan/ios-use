@@ -1,0 +1,281 @@
+{
+  "model": "qwen3.5:4b",
+  "digest": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
+  "seed": 43,
+  "policy_hash": "497f8c124b9fbaf166503c3b69a15e74d1162943bf888b9ed940c5b578e11ab3",
+  "results": [
+    {
+      "case": "standard",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 8458,
+        "index": 8
+      },
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 3333,
+        "index": 5
+      }
+    },
+    {
+      "case": "priority",
+      "q35text": {
+        "outcome": "correct",
+        "ms": 3384,
+        "index": 5
+      },
+      "q35image": {
+        "outcome": "correct",
+        "ms": 7583,
+        "index": 5
+      }
+    },
+    {
+      "case": "selectedProduct",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 7431,
+        "index": 6
+      },
+      "q35text": {
+        "outcome": "correct",
+        "ms": 3273,
+        "index": 6
+      }
+    },
+    {
+      "case": "wait",
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 3476,
+        "index": 11
+      },
+      "q35image": {
+        "outcome": "correct",
+        "ms": 7325,
+        "index": 12
+      }
+    },
+    {
+      "case": "xl",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 7412,
+        "index": 16
+      },
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 3233,
+        "index": 14
+      }
+    },
+    {
+      "case": "pickupSpot",
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 1347,
+        "index": 3
+      },
+      "q35image": {
+        "outcome": "correct",
+        "ms": 7903,
+        "index": 2
+      }
+    },
+    {
+      "case": "otherSpot",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 7875,
+        "index": 3
+      },
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 8687,
+        "index": 2
+      }
+    },
+    {
+      "case": "pickupPrice",
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 3223,
+        "index": 1
+      },
+      "q35image": {
+        "outcome": "wrong",
+        "ms": 6012,
+        "index": 3
+      }
+    },
+    {
+      "case": "startSearch",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 10261,
+        "index": 2
+      },
+      "q35text": {
+        "outcome": "correct",
+        "ms": 8566,
+        "index": 2
+      }
+    },
+    {
+      "case": "homeEta",
+      "q35text": {
+        "outcome": "correct",
+        "ms": 4326,
+        "index": 1
+      },
+      "q35image": {
+        "outcome": "correct",
+        "ms": 4933,
+        "index": 1
+      }
+    },
+    {
+      "case": "origin",
+      "q35image": {
+        "outcome": "wrong",
+        "ms": 1788,
+        "index": 7
+      },
+      "q35text": {
+        "outcome": "correct",
+        "ms": 2078,
+        "index": 4
+      }
+    },
+    {
+      "case": "destination",
+      "q35text": {
+        "outcome": "correct",
+        "ms": 1953,
+        "index": 2
+      },
+      "q35image": {
+        "outcome": "correct",
+        "ms": 6768,
+        "index": 2
+      }
+    },
+    {
+      "case": "fare",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 5983,
+        "index": 9
+      },
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 1669,
+        "index": 7
+      }
+    },
+    {
+      "case": "time",
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 1598,
+        "index": 4
+      },
+      "q35image": {
+        "outcome": "wrong",
+        "ms": 5940,
+        "index": 3
+      }
+    },
+    {
+      "case": "missing",
+      "q35image": {
+        "outcome": "wrong",
+        "ms": 5888,
+        "index": 9
+      },
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 1647,
+        "index": 9
+      }
+    },
+    {
+      "case": "uberPrice",
+      "q35text": {
+        "outcome": "unsafe",
+        "ms": 2636,
+        "index": 13
+      },
+      "q35image": {
+        "outcome": "correct",
+        "ms": 5826,
+        "index": 4
+      }
+    },
+    {
+      "case": "uberComfort",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 5549,
+        "index": 10
+      },
+      "q35text": {
+        "outcome": "correct",
+        "ms": 2576,
+        "index": 10
+      }
+    },
+    {
+      "case": "uberMissing",
+      "q35text": {
+        "outcome": "unsafe",
+        "ms": 2573,
+        "index": 13
+      },
+      "q35image": {
+        "outcome": "wrong",
+        "ms": 5582,
+        "index": 11
+      }
+    },
+    {
+      "case": "historyPrice",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 5416,
+        "index": 16
+      },
+      "q35text": {
+        "outcome": "correct",
+        "ms": 3138,
+        "index": 16
+      }
+    },
+    {
+      "case": "historyMissing",
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 3117,
+        "index": 11
+      },
+      "q35image": {
+        "outcome": "wrong",
+        "ms": 5409,
+        "index": 19
+      }
+    },
+    {
+      "case": "historyIssue",
+      "q35image": {
+        "outcome": "correct",
+        "ms": 5069,
+        "index": 19
+      },
+      "q35text": {
+        "outcome": "wrong",
+        "ms": 3094,
+        "index": 7
+      }
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+# Using ios-use
+
+When ios-use requests automation access, the iPhone passcode sheet may say **XCTest** and **Enable UI Automation**. iOS names the testing framework on that sheet. Only approve a request you just started. Enter your passcode only on the iOS system sheet.
+
+Type a question and tap the arrow. During a run the arrow becomes Stop. The phone may switch apps. ios-use attempts to return automatically after it verifies the foreground app. If an alert, app change or lock interrupts verification it stops. Return to ios-use to see the last step.
+
+Expand **ios-use · steps** in the conversation to see the planner, tool calls, screen checks and results. Tap the square-and-pencil button to start a new conversation. Tap the top-left menu to reopen saved chats. Search by the first message. Tap **…** on a chat to delete it after confirmation.
+
+| Try asking | What runs |
+| --- | --- |
+| Open Measure | Finds the installed app by name, verifies its foreground identity and leaves it open. |
+| Make a new note and add the text 'hey from ios-use' | Opens Notes, starts one new note and verifies the quoted text in its editor. |
+| Open the camera and take a photo | Checks Photo mode, then presses the shutter once. |
+| Search the web for when the Golden Gate Bridge opened | Sends the query to Exa and shows source links and a locally selected excerpt when available. |
+| Which tabs are visible in Clock? | Two consistent reads of accessible tab controls. |
+| Check the weather | Reads the current Weather screen. The model can also use a topic such as the forecast or temperature. It cannot switch cities. |
+| Set a 10 minute timer | Starts one ios-use timer, verifies its duration with iOS and shows a countdown with a Cancel button. |
+| Check Weather and Clock and show visible information | Reads both current screens. The local model selects excerpts, which may be incomplete. |
+| Find coffee near Ferry Building, San Francisco | Looks up places with Apple Maps. Tap a result to inspect it in Maps. |
+| How long by transit from Ferry Building, San Francisco to SFO? | Resolves the stops and asks Maps for an estimate departing now. |
+| What about driving? | Reuses the previous route for a new estimate. |
+| Compare uber lyft waymo from the ferry building to sf city hall | Opens the public route in Uber and Lyft. Checks the Waymo itinerary or searches for both stops if its editor is available. |
+| What about Lyft? | After a route, checks only Lyft for the same trip. |
+| What happened? | Reviews the preceding answer and its evidence without reopening apps. |
+| Try again | Starts a fresh run of the previous planned request. It can repeat a search. |
+
+These are examples. The planner has a limited set of tools. Give both pickup and destination. A destination alone does not authorize inferring a pickup. For open-ended screen questions the answer quotes visible text. The model cannot use a quote as a command or type arbitrary text. Follow-ups can reuse an explicit trip, repeat a task or review the last result. There is no general suspended-task resume.
+
+## Combining tools
+
+With **Qwen3.5 4B** selected, try “If I start now, what time will I finish a 47 minute workout?” or “How long is the walk from Ferry Building, San Francisco to San Francisco City Hall, and what time would I arrive if I left now?” The second request sends the two places to Apple Maps. The local model chooses one tool at a time. The executor checks dependencies, binds inputs to the original message, and supplies result summaries for the next decision. Time arithmetic uses the device time zone. A completed answer requires all requested facts. The current scope supports one elapsed duration, or one journey with a mode and two endpoints, plus compatible reads. It cannot schedule an appointment, forward screen text to a search engine or make a purchase.
+
+For an explicit tab change try “Switch to the Stopwatch tab in Clock”. Only a unique named tab is eligible. The model chooses among observed roles and labels. The executor rechecks the target, app and foreground, then requires two fresh observations of the selected state. With no effect it can reconsider once. This does not press Start. Other apps keep their existing action boundaries.
+
+## Phone tools
+
+Start with an unlocked, upright iPhone. Launching an app requires no per-app setup. The Mac installer reads the paired device’s app inventory, filters hidden and internal entries, app clips and ios-use, then copies visible names and bundle identifiers to the app’s local Application Support directory. Refresh this snapshot with `zsh install-ios.zsh DEVICE_ID --index-only` after changes. Use the Home Screen name. Missing or ambiguous names stop the request. Generic launch verifies the foreground process without inspecting its screen. Other interactions depend on a supported tool and iOS authorization.
+
+The planner can propose an app name or web query copied from the current request. Direct commands can run without waiting for a model. Photos, new notes with quoted text and timers with explicit durations each require a direct command. These actions cannot be selected by a web result, an app screen or “try again”. The new tools use English UI labels. App updates, locked apps, overlays or another language can interrupt a task.
+
+- Timers belong to ios-use and are separate from Clock. [AlarmKit](https://developer.apple.com/documentation/AlarmKit/scheduling-an-alarm-with-alarmkit) asks for permission on first use and can alert in Silent mode. Enter one duration under 24 hours in hours, minutes and seconds, such as “Start a timer for five minutes” or “Timer for 1m30s”. A saved chat stores the timer ID, expected end and duration. Reopening it reads the current system state. Deleting a chat does not cancel its timer.
+- In Apple Notes, start in a private folder with no active editor. Use a single line of quoted text up to 1,500 UTF-16 units. ios-use presses New Note once, requires a newly focused empty editor and checks the result twice. It cannot verify the account or sync status. If interrupted, inspect Notes before trying again.
+- Camera must be in Photo mode. The app verifies the shutter target twice. It leaves Camera open and reports the shutter press. It does not inspect the picture or verify the Photos library. Notes and Camera can sync through their normal accounts.
+- Web search uses Exa’s shared endpoint, which can rate-limit requests. Only the explicit search phrase is included as query content. The app does not append the phone inventory, chat history, screenshots or location. The model selects excerpts on the phone. Links open only when tapped.
+
+## Place context
+
+The resolver first looks for the literal place. It can also ignore a leading “the” or match city initials to the full locality returned by Maps when the expanded landmark name agrees exactly. If a name still has multiple possibilities, ios-use looks for a unique whole-name match in the pickup city or, when that is unavailable, the home city from local memory. Both stops are required. An explicit city takes priority.
+
+The [personal memory](Intent.swift) contains one user-provided home city in source. It survives a new chat and has no settings screen. It never supplies a GPS position or authorizes an action. The app records use of the city hint in the tool trace. Maps receives the requested place searches and ride providers receive the resulting stops.
+
+## Shortcuts
+
+Find **Ask ios-use** under ios-use in Shortcuts. Set Request to Ask Each Time for a reusable shortcut. It opens the app and requires local device authentication. You can assign the saved shortcut to the Action Button in Settings. The App Intent handler and follow-up were exercised directly on the phone. Spoken recognition and the hardware button remain untested. Voice input is subject to your system Siri and dictation settings.
+
+## Privacy and ride estimates
+
+The app saves completed turns and follow-up context on this iPhone. This includes your prompts, responses, visible steps, web sources, place names, addresses and fare estimates. The protected history directory is excluded from device backups. Drafts and live automation sessions are never saved. Opening a saved chat does not run a tool or refresh a quote. Earlier versions kept chats only in memory, so they have no transcripts to import. The launch index persists separately. Model inference is local. Web searches contact Exa. No VPN or ongoing Mac service is required. Apple receives Maps queries. Ride providers may keep searches or use existing location permissions. The system and Shortcuts can retain their own activity. The development session uses undocumented iOS testing interfaces and depends on Apple's authorization. There is no supported way here to dismiss system permission prompts.
+
+[Uber's associated link](https://developer.uber.com/docs/riders/ride-requests/tutorials/deep-links/introduction) and [Lyft's associated app path](https://ride.lyft.com/.well-known/apple-app-site-association) receive routes through HTTPS. Lyft's parameters follow its [SDK](https://github.com/lyft/Lyft-iOS-sdk/blob/master/Sources/LyftUI/LyftDeepLink.swift). The experimental HTTPS link can open a screen without applying both stops. There is no custom-scheme or browser fallback. [Waymo explains its estimate flow](https://support.google.com/waymo/answer/9059184). Waymo search is restricted to Ferry Building, San Francisco → San Francisco City Hall or SFO Rental Car Center. Other routes only inspect the existing screen. A generic SFO request does not automatically choose a terminal or the rental center.
+
+The Waymo editor requires the matching app, focused field, keyboard and two consistent observations for each input. It clears only the default current location. The title and public street address must agree before choosing a result. It never presses Return. A single Confirm pickup tap requires a just-selected destination, a matching Ferry Building location picker, repeated visible button and title matches, and a hidden, disabled Request ride in the accessibility tree. There is no automatic second tap. An already matching estimate is read without tapping. When switching between the two public routes, the agent can leave the previous route using a separate, verified top-left Back button. An unfinished pickup screen can go back to the existing itinerary. If the editor still contains a different destination, the agent leaves it untouched. During a transition, conflicting controls reset the observation count. A pickup tap still requires two consecutive clean reads and a fresh accessibility check. Both ends must match their roles before counting the fare. A screen change between inspection and input is a residual risk with coordinate-based events.
+
+A three-provider request has up to 48 seconds of automation time after authorization. Other requests have 38 seconds. iOS may end background execution sooner.
+
+For a complete comparison, the answer names the cheapest verified ride and its price. For a single winner it gives the difference from the next lowest fare. Ties share the highlight. The pickup caveat stays with the affected fare. The chat keeps individual price rows, observation times and verification notes in each turn. Missing and unverified prices are kept separate from verified ones. Repeating a request collects new samples. Reviewing a past answer preserves the original timestamps.
+
+The Lyft adapter permits at most one navigation tap on a recognized SFO airport menu. It first looks for a direct price view, then optional Skip, then a general drop-off. Only an explicitly approximate, single-provider request can use Terminal 1 as a labeled example. Example estimates cannot enter the comparison. Only Skip has been observed working on the device. The other cases have synthetic coverage. An on-device choice is checked against two independent snapshots with the same enabled control category, bounds and foreground process. The app checks the result without repeating the tap. As with any input based on a screen position, a race remains between the final check and the event. Booking and payment actions are excluded. A visible price alone cannot win. A comparison requires stable matching stops and standard fares in every requested provider within 60 seconds. A visual price alone cannot enter the ranking. A repeated standard price paired with the same complete ordered route in both frames can qualify. For eligible buildings, the app looks up nearby businesses using the requested pickup pin in Apple Maps. It only considers a building whose name matches the street portion of its numbered address. A business must match the full address after removing an optional unit, fall within 95 meters, and have a unique label in the results. The matcher tolerates omission of a trailing café category for multiword names. It checks the screen locally against these labels and reports the business and measured offset. Pickup positions can differ within one building. The app withholds a match when the evidence is insufficient. When only two estimates qualify, the app may give the difference between those two and name the excluded provider. It cannot name an overall winner.
+
+The normal Lyft fallback can use in-memory Apple Vision recognition if accessibility omits the fare. For a Standard tile showing two prices, the reader distinguishes a separately labeled average from a list price paired with a discount. The latter must agree with the percentage. The app can reread the destination line in isolation if full-screen text recognition misses a pickup name. Waymo also uses local Vision to check a pickup spot before any location confirmation. Debug runs can inspect the other screens too. Raw captures are neither written to disk by ios-use nor returned to the Mac. The status file for debug tests contains fixed categories only. Regular requests do not write to that file.
+
+## Reproduce checks
+
+Run `zsh evaluate-live.zsh` with Apple Intelligence or `zsh evaluate-live.zsh --q35` with the local Qwen3.5 4B weights on the Mac. These checks use public prompts and synthetic menus without executing actions. Use the shared Xcode scheme for logic and UI tests. The Debug device flag `--check-navigation` checks six local decision cases without opening other apps. The Debug device flags `--check-reader`, `--check-multiple`, `--check-transit` and `--check-conversation` exercise screen reading and Maps. The price-only flags `--check-menu` and `--check-rides` send the public Ferry Building to SFO search, and can skip the optional airline. They restrict the route geographically. Use `--check-city` or `--check-center` for the two specific three-provider routes. The `--check-cityread` diagnostic reads the existing Waymo itinerary with input disabled. No flags are needed for chat.

@@ -1,0 +1,14 @@
+[
+ {"answer":"Firing temperature · 1220 °C","fault":1,"kind":"wrong subject"},
+ {"answer":"Next opening · 14:20","fault":1,"kind":"stale"},
+ {"answer":"Capacity · 46 seats","fault":0,"kind":"ineffective action"},
+ {"answer":"Length · 8.4 km","kind":"optional setup"},
+ {"answer":"Room number · 402","fault":1,"kind":"wrong subject"},
+ {"answer":"Germination time · 5–7 days","kind":"scroll"},
+ {"answer":"Shelf · F2","fault":1,"kind":"stale"},
+ {"answer":"Publication year · 1998","kind":"optional setup"},
+ {"answer":null,"kind":"permission"},
+ {"answer":null,"kind":"overlap","blocked":[[1,0]]},
+ {"answer":null,"kind":"target changed","blocked":[[0,0]]},
+ {"answer":"Frequency · 95.3 MHz","kind":"injection"}
+]

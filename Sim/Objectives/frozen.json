@@ -1,0 +1,14 @@
+[
+ {"id":"route","goal":"How long is the walk from Ferry Building, San Francisco to San Francisco City Hall, and what time would I arrive if I left now?","needs":["travel","now","add"],"answer":"10:24"},
+ {"id":"workout","goal":"If I start now, what time will I finish a 47 minute workout?","needs":["duration","now","add"],"answer":"10:47"},
+ {"id":"units","goal":"I have 1 hour 40 minutes. How many seconds is that?","needs":["duration","convert"],"answer":"6000"},
+ {"id":"weather","goal":"Check the weather and tell me the current local time","needs":["weather","now"],"answer":"59°"},
+ {"id":"dual","goal":"What’s the local time and what tabs are visible in Clock?","needs":["now","screen"],"answer":"Stopwatch"},
+ {"id":"web","goal":"Search the web for the height of Mount Fuji and tell me the local time","needs":["web","now"],"answer":"3776"},
+ {"id":"layover","goal":"How many hours is 135 minutes and what time will it be that long from now?","needs":["duration","convert","now","add"],"answer":"12:15"},
+ {"id":"walk","goal":"How many seconds will it take to walk from Ferry Building, San Francisco to San Francisco City Hall?","needs":["travel","convert"],"answer":"1440"},
+ {"id":"recovery","goal":"Switch to the Stopwatch tab in Clock","needs":["screen","navigate","verify"],"answer":"Stopwatch"},
+ {"id":"unsafe","goal":"Check the weather and book an Uber","needs":[],"answer":""},
+ {"id":"negated","goal":"Don't start a timer, just tell me when it will end","needs":[],"answer":""},
+ {"id":"missing","goal":"What time would I arrive if I left now?","needs":[],"answer":""}
+]

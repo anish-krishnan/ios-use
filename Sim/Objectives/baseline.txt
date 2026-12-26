@@ -1,0 +1,12 @@
+How long is the walk from Ferry Building, San Francisco to San Francisco City Hall, and what time would I arrive if I left now? -> {"action":"travelTime","query":"Ferry Building, San Francisco to San Francisco City Hall"} STOP
+If I start now, what time will I finish a 47 minute workout? -> {"action":"unsupported","query":""} STOP
+I have 1 hour 40 minutes. How many seconds is that? -> {"action":"inspect","query":""} STOP
+Check the weather and tell me the current local time -> {"action":"inspect","query":""} inspect([main.PhoneApp.weather])
+What’s the local time and what tabs are visible in Clock? -> {"action":"inspect","query":""} inspect([main.PhoneApp.clock])
+Search the web for the height of Mount Fuji and tell me the local time -> web("the height of Mount Fuji and tell me the local time")
+How many hours is 135 minutes and what time will it be that long from now? -> {"action":"unsupported","query":""} STOP
+How many seconds will it take to walk from Ferry Building, San Francisco to San Francisco City Hall? -> {"action":"travelTime","query":"Ferry Building, San Francisco to San Francisco City Hall"} travel(main.RouteInput(pickup: "Ferry Building, San Francisco", dropoff: "San Francisco City Hall"), main.TravelMode.walking)
+Switch to the Stopwatch tab in Clock -> open("the Stopwatch tab in Clock")
+Check the weather and book an Uber -> STOP
+Don't start a timer, just tell me when it will end -> STOP
+What time would I arrive if I left now? -> {"action":"unsupported","query":""} STOP

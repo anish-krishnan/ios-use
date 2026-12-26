@@ -1,0 +1,115 @@
+{
+  "cases" : [
+    {
+      "error" : false,
+      "ms" : 4796,
+      "name" : "clock",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 2390,
+      "name" : "multiple",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3850,
+      "name" : "city",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3951,
+      "name" : "airport",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3303,
+      "name" : "transit",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 2775,
+      "name" : "maps",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 2455,
+      "name" : "optional",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3787,
+      "name" : "tracking",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 2170,
+      "name" : "unrelated",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 2971,
+      "name" : "timer",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3402,
+      "name" : "wrong subject",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3469,
+      "name" : "no evidence",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3215,
+      "name" : "missing venue",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3278,
+      "name" : "venue",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 2701,
+      "name" : "missing attribute",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3105,
+      "name" : "attribute",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 3981,
+      "name" : "missing number",
+      "passed" : true
+    },
+    {
+      "error" : false,
+      "ms" : 4124,
+      "name" : "number",
+      "passed" : true
+    }
+  ],
+  "digest" : "a9d0a3e1d8c91732a3812becd31f8d4a8ff57414903f226306069f0437e2ac50",
+  "model" : "Qwen3.5 4B",
+  "verificationAndLoadMs" : 4209
+}

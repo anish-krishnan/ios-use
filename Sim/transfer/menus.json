@@ -1,0 +1,8 @@
+[
+ {"app":"Portico","title":"Visitor information","question":"Where should I go to get back a scarf I left here yesterday?","controls":["View yesterday’s exhibits","Open gift shop","Open lost property","View scarf collection"]},
+ {"app":"Junco","title":"Outdoor guide","question":"Can I bring my dog on my walk through the dunes?","controls":["View wildlife sightings","Open trail rules","View walking times","Open dog photos"]},
+ {"app":"Chime","title":"Concert guide","question":"How early should I arrive to get through the doors before tonight’s show?","controls":["Open admission schedule","View tonight’s performers","Open door prize details","View show reviews"]},
+ {"app":"Tempo","title":"Account","question":"Where can I see how much I paid last month for my music plan?","controls":["View music library","Open plan options","View last month’s listening","Open billing history"]},
+ {"app":"Almanac","title":"Garden guide","question":"What is the lowest winter temperature my lemon tree can survive?","controls":["View lemon recipes","Open winter pruning","View plant hardiness","Open watering calendar"]},
+ {"app":"Loom","title":"Travel information","question":"Will my folded bike fit in the baggage compartment?","controls":["Open bike routes","View luggage dimensions","Open folding instructions","View compartment photos"]}
+]

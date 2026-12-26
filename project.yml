@@ -1,0 +1,107 @@
+name: ios-use
+options:
+  deploymentTarget:
+    iOS: "27.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    TARGETED_DEVICE_FAMILY: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: G39WUPC57X
+targets:
+  ios-use:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: ["PlannerView.swift", "Trial.swift", "RunLog.swift", "Flow.swift"]
+      - Tools/ChatBench.swift
+      - Replay/Replay.swift
+      - path: Replay/cases.json
+        buildPhase: resources
+      - path: Replay/prompts
+        type: folder
+        buildPhase: resources
+      - path: PlannerLab
+        excludes: ["*.md"]
+      - path: Live
+        excludes: ["*.md"]
+    postBuildScripts:
+      - name: Embed on-device Qwen runtime
+        # Declare signed outputs so the outer app is re-signed if the
+        # embedded binary changes, including on incremental builds.
+        inputFiles:
+          - "$(IOS_USE_RUNTIME_BINARY)"
+          - "$(IOS_USE_RUNTIME_INFO)"
+        outputFiles:
+          - "$(IOS_USE_RUNTIME_OUTPUT)"
+        script: |
+          set -eu
+          if [ "$PLATFORM_NAME" != iphoneos ]; then touch "$SCRIPT_OUTPUT_FILE_0"; exit 0; fi
+          src="$SRCROOT/.build/build-apple/llama.xcframework/ios-arm64/llama.framework"
+          dest="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/llama.framework"
+          mkdir -p "$dest"
+          ditto "$src/llama" "$dest/llama"
+          ditto "$src/Info.plist" "$dest/Info.plist"
+          if [ "$CODE_SIGNING_ALLOWED" = YES ]; then
+            /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --timestamp=none "$dest"
+          fi
+    settings:
+      base:
+        # Simulator builds do not depend on a downloaded phone runtime.
+        IOS_USE_RUNTIME_OUTPUT: "$(DERIVED_FILE_DIR)/ios-use-simulator.stamp"
+        "IOS_USE_RUNTIME_OUTPUT[sdk=iphoneos*]": "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/llama.framework"
+        IOS_USE_RUNTIME_BINARY: "$(SRCROOT)/App/Qwen.swift"
+        IOS_USE_RUNTIME_INFO: "$(SRCROOT)/project.yml"
+        "IOS_USE_RUNTIME_BINARY[sdk=iphoneos*]": "$(SRCROOT)/.build/build-apple/llama.xcframework/ios-arm64/llama.framework/llama"
+        "IOS_USE_RUNTIME_INFO[sdk=iphoneos*]": "$(SRCROOT)/.build/build-apple/llama.xcframework/ios-arm64/llama.framework/Info.plist"
+        "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(SRCROOT)/.build/build-apple/llama.xcframework/ios-arm64"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "$(inherited) -framework llama"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.anishkrishnan.CaliperLab
+        INFOPLIST_KEY_CFBundleDisplayName: ios-use
+        INFOPLIST_FILE: PhoneInfo.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: App/Session.h
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportsDocumentBrowser: NO
+  ios-useTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - path: PlannerLab
+        excludes: ["*.md"]
+      - path: Live
+        excludes: ["*.md"]
+      - App/Flow.swift
+      - App/ModelTransfer.swift
+      - App/RunLog.swift
+      - App/Screen.m
+      - App/Screen.h
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.anishkrishnan.CaliperLab.Tests
+  ios-useUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: ios-use
+    settings:
+      base:
+        TEST_TARGET_NAME: ios-use
+        PRODUCT_BUNDLE_IDENTIFIER: com.anishkrishnan.CaliperLab.UITests
+schemes:
+  ios-use:
+    build:
+      targets:
+        ios-use: all
+    test:
+      targets:
+        - ios-useTests
+        - ios-useUITests

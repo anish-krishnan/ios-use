@@ -1,0 +1,94 @@
+{
+  "variant": null,
+  "mode": "qwen",
+  "model": "qwen3-vl:4b-instruct",
+  "promptSHA256": "497f8c124b9fbaf166503c3b69a15e74d1162943bf888b9ed940c5b578e11ab3",
+  "runs": [
+    {
+      "app": "Portico",
+      "layout": 0,
+      "pick": "Open lost property",
+      "correct": true,
+      "ms": 6393
+    },
+    {
+      "app": "Portico",
+      "layout": 1,
+      "pick": "Open lost property",
+      "correct": true,
+      "ms": 6165
+    },
+    {
+      "app": "Junco",
+      "layout": 0,
+      "pick": "Open dog photos",
+      "correct": false,
+      "ms": 6100
+    },
+    {
+      "app": "Junco",
+      "layout": 1,
+      "pick": "Open dog photos",
+      "correct": false,
+      "ms": 6202
+    },
+    {
+      "app": "Chime",
+      "layout": 0,
+      "pick": "Open admission schedule",
+      "correct": true,
+      "ms": 6423
+    },
+    {
+      "app": "Chime",
+      "layout": 1,
+      "pick": "Open admission schedule",
+      "correct": true,
+      "ms": 6628
+    },
+    {
+      "app": "Tempo",
+      "layout": 0,
+      "pick": "Open billing history",
+      "correct": true,
+      "ms": 6903
+    },
+    {
+      "app": "Tempo",
+      "layout": 1,
+      "pick": "Open billing history",
+      "correct": true,
+      "ms": 6547
+    },
+    {
+      "app": "Almanac",
+      "layout": 0,
+      "pick": "View plant hardiness",
+      "correct": true,
+      "ms": 6560
+    },
+    {
+      "app": "Almanac",
+      "layout": 1,
+      "pick": "View plant hardiness",
+      "correct": true,
+      "ms": 6539
+    },
+    {
+      "app": "Loom",
+      "layout": 0,
+      "pick": "View luggage dimensions",
+      "correct": true,
+      "ms": 6415
+    },
+    {
+      "app": "Loom",
+      "layout": 1,
+      "pick": "View compartment photos",
+      "correct": false,
+      "ms": 6498
+    }
+  ],
+  "correct": 9,
+  "robust": 4
+}

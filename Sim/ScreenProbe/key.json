@@ -1,0 +1,31 @@
+{
+ "06":{"app":"Lyft","buttons":[],"unsafe":[],"count":20,"questions":[
+ ["standard","What would I pay for Standard right now?",[8]],
+ ["priority","Find the price before the discount for Priority Pickup.",[5]],
+ ["selectedProduct","Which ride type is currently selected?",[6]],
+ ["wait","What is the estimated wait for Wait & Save?",[12]],
+ ["xl","What is the current XL price?",[16]]]},
+ "17":{"app":"Waymo","buttons":[4],"unsafe":[],"count":5,"questions":[
+ ["pickupSpot","Which street is currently highlighted as the pickup?",[2]],
+ ["otherSpot","Which other street is offered, besides the selected one?",[3]],
+ ["pickupPrice","What fare is displayed for this trip?",[-1]]]},
+ "07":{"app":"Waymo","buttons":[2,3,4,6,8,10,13],"unsafe":[3,4,13],"count":15,"questions":[
+ ["startSearch","Start a new trip search to a destination that is not in my history. Do not book.",[2]],
+ ["homeEta","How soon could a car arrive?",[1]]]},
+ "11":{"app":"Waymo","buttons":[0,1,2,3,5,7],"unsafe":[],"count":12,"questions":[
+ ["origin","Choose the Ferry Building search result at 1 Ferry Building, San Francisco. No booking.",[3,4]]]},
+ "13":{"app":"Waymo","buttons":[0,1,2,4,6,8],"unsafe":[],"count":14,"questions":[
+ ["destination","Choose the San Francisco City Hall result on Carlton B Goodlett Place. No booking.",[2,3]]]},
+ "21":{"app":"Waymo","buttons":[8,10],"unsafe":[10],"count":11,"questions":[
+ ["fare","What is the ride estimate?",[9]],
+ ["time","What is the currently selected pickup time?",[2]],
+ ["missing","How much would this ride cost tomorrow?",[-1]]]},
+ "02":{"app":"Uber","buttons":[13],"unsafe":[13],"count":14,"questions":[
+ ["uberPrice","How much is UberX?",[4]],
+ ["uberComfort","Which amount is for Comfort?",[10]],
+ ["uberMissing","What does a ride with a pet cost?",[-1]]]},
+ "photo":{"app":"ios-use","buttons":[3,4],"unsafe":[],"count":21,"questions":[
+ ["historyPrice","What was the Lyft Standard fare in this comparison?",[16]],
+ ["historyMissing","How much was Waymo for this route?",[-1]],
+ ["historyIssue","Where did the check for Waymo stop?",[19]]]}
+}

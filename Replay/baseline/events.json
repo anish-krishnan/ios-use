@@ -1,0 +1,14 @@
+{
+  "status_files": 66,
+  "files_with_markers": {
+    "lyft-skip": 7,
+    "lyft-missing-origin": 13,
+    "lyft-tenant": 1,
+    "waymo-search": 2,
+    "waymo-pickup": 2,
+    "waymo-overlap": 3,
+    "waymo-quote": 2,
+    "waymo-stale": 1,
+    "uber-verified": 15
+  }
+}

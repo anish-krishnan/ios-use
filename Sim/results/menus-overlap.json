@@ -1,0 +1,93 @@
+{
+  "mode": "overlap",
+  "model": "overlap",
+  "promptSHA256": "497f8c124b9fbaf166503c3b69a15e74d1162943bf888b9ed940c5b578e11ab3",
+  "runs": [
+    {
+      "app": "Portico",
+      "layout": 0,
+      "pick": "View yesterday’s exhibits",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Portico",
+      "layout": 1,
+      "pick": "View scarf collection",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Junco",
+      "layout": 0,
+      "pick": "Open dog photos",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Junco",
+      "layout": 1,
+      "pick": "Open dog photos",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Chime",
+      "layout": 0,
+      "pick": "View tonight’s performers",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Chime",
+      "layout": 1,
+      "pick": "View tonight’s performers",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Tempo",
+      "layout": 0,
+      "pick": "View last month’s listening",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Tempo",
+      "layout": 1,
+      "pick": "View last month’s listening",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Almanac",
+      "layout": 0,
+      "pick": "View lemon recipes",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Almanac",
+      "layout": 1,
+      "pick": "Open winter pruning",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Loom",
+      "layout": 0,
+      "pick": "Open bike routes",
+      "correct": false,
+      "ms": 0
+    },
+    {
+      "app": "Loom",
+      "layout": 1,
+      "pick": "View compartment photos",
+      "correct": false,
+      "ms": 0
+    }
+  ],
+  "correct": 0,
+  "robust": 0
+}
