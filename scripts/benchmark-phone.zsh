@@ -1,11 +1,11 @@
 #!/bin/zsh
 # Launch only the sample-data diagnostic in the installed Debug app.
 set -euo pipefail
-cd "${0:A:h}"
-[[ $# == 2 && ( $2 == q35 || $2 == vl ) ]] || { echo 'Usage: zsh benchmark-phone.zsh DEVICE_ID q35|vl'; exit 2; }
+cd "${0:A:h:h}"
+[[ $# == 2 && ( $2 == q35 || $2 == vl ) ]] || { echo 'Usage: zsh scripts/benchmark-phone.zsh DEVICE_ID q35|vl'; exit 2; }
 device="$1"
 family="$2"
-bundle=com.anishkrishnan.CaliperLab
+bundle="${IOS_USE_BUNDLE_ID:-com.anishkrishnan.CaliperLab}"
 mkdir -p .build Sim/native
 tmp=$(mktemp -d "$PWD/.build/phone-$family.XXXXXXXX")
 copyBenchmarkItem() {

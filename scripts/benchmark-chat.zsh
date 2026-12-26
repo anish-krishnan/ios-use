@@ -1,6 +1,6 @@
 #!/bin/zsh
 set -eu
-cd "$(dirname "$0")"
+cd "${0:A:h:h}"
 runtime="$PWD/.build/build-apple/llama.xcframework/macos-arm64_x86_64"
 mkdir -p Sim/native
 shasum -a 256 -c Sim/native/SHA256SUMS

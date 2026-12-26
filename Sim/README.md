@@ -25,7 +25,7 @@ The [Swift tests](../Tools/ChatBench.swift) use the app’s actual planner, menu
 
 The original Mac runs scored 12/12 for VL and 11/12 for 3.5. Qwen3.5 picked text when the requested city was missing. That result informed the revised reader, so the rerun is a regression check. Six new paired questions test similar names, attributes and identifiers. We sorted JSON keys and asked for an explicit link between subject and fact. The empty-only JSON example reduced VL to 13/18 by suppressing all five supported screen answers. Restoring the original two JSON examples for VL yielded 16/18. It still selected unrelated text for two missing subjects. Qwen3.5 passed 18/18 with the empty example. Median case times were 1.04 s for VL and 1.15 s for 3.5. Repeating the full revised tests with VL first reproduced all 36 pass/fail outcomes. On the repeat, the medians were 1.03 s for VL and 1.13 s for 3.5. Model verification and load times varied from 1.4 to 9.4 seconds across the revised runs and are shown separately. The different output hints mean these scores compare model configurations. They do not isolate a model effect.
 
-To reproduce from the project root, use the pinned Ollama GGUF tags in `run.py` with the native framework from `prepare-runtime.zsh`. The benchmark requires the language blobs at their digest paths in the Mac Ollama store.
+To reproduce from the project root, use the pinned Ollama GGUF tags in `run.py` with the native framework from `scripts/prepare-runtime.zsh`. The benchmark requires the language blobs at their digest paths in the Mac Ollama store.
 
 ```sh
 for mode in vltext q35text; do
@@ -34,7 +34,7 @@ for mode in vltext q35text; do
     python3 -B Sim/transfer.py "$mode"
     python3 -B Sim/run.py "$mode"
 done
-zsh benchmark-chat.zsh vl q35
+zsh scripts/benchmark-chat.zsh vl q35
 python3 -B Sim/report.py --collect
 python3 -B -m unittest discover -s Sim
 ```
@@ -68,17 +68,17 @@ python3 -B -m unittest discover -s Sim
 python3 -B Sim/run.py audit
 python3 -B Sim/effects.py
 python3 -B Sim/controls.py
-zsh sim.zsh text --only Kiln
-zsh sim.zsh image --only Kiln --recover --layout 1
+zsh scripts/sim.zsh text --only Kiln
+zsh scripts/sim.zsh image --only Kiln --recover --layout 1
 ```
 
 To reproduce the full comparison, run the following with Ollama already serving the local model. The first run builds the Swift host. Each call starts with a new model conversation.
 
 ```sh
 for mode in text image qwen; do
-    zsh sim.zsh "$mode"
-    zsh sim.zsh "$mode" --recover
-    zsh sim.zsh "$mode" --recover --layout 1
+    zsh scripts/sim.zsh "$mode"
+    zsh scripts/sim.zsh "$mode" --recover
+    zsh scripts/sim.zsh "$mode" --recover --layout 1
 done
 python3 -B Sim/transfer.py first overlap text image qwen
 python3 -B Sim/report.py --collect

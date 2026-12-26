@@ -14,9 +14,9 @@ The local model can miss part of a request, pick irrelevant facts or choose no o
 
 ## Evaluation
 
-From the ios-use directory, run `zsh evaluate-planner.zsh`. It uses a separate, in-memory museum menu as well as the app examples. Eight requests are evaluated in original and reversed menu order. The evaluator compares exact facts or checks that an unavailable route returns no findings. The two orderings share the same eight prompts. This is a small regression set used while tuning the selector. It does not measure success on arbitrary requests.
+From the ios-use directory, run `zsh scripts/evaluate-planner.zsh`. It uses a separate, in-memory museum menu as well as the app examples. Eight requests are evaluated in original and reversed menu order. The evaluator compares exact facts or checks that an unavailable route returns no findings. The two orderings share the same eight prompts. This is a small regression set used while tuning the selector. It does not measure success on arbitrary requests.
 
-Use `zsh check-planner.zsh "Which platform for Harbor City at 7:45?"` for an individual Mac example. Both scripts run the real local model on Apple silicon. The Xcode simulator tests use deterministic selectors and do not require model availability.
+Use `zsh scripts/check-planner.zsh "Which platform for Harbor City at 7:45?"` for an individual Mac example. Both scripts run the real local model on Apple silicon. The Xcode simulator tests use deterministic selectors and do not require model availability.
 
 ## LocalChat ideas
 

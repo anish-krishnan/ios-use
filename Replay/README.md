@@ -5,10 +5,10 @@ This tests the next decision with Apple Foundation Models. It needs no iPhone, r
 From the ios-use folder, run
 
 ```sh
-zsh replay.zsh --model
-zsh replay.zsh --validate
-zsh replay.zsh general structured guarded --reverse
-zsh replay.zsh feedback --case=waymo-overlap
+zsh scripts/replay.zsh --model
+zsh scripts/replay.zsh --validate
+zsh scripts/replay.zsh general structured guarded --reverse
+zsh scripts/replay.zsh feedback --case=waymo-overlap
 python3 Replay/compare.py Replay/baseline/mac.json Replay/baseline/iphone.json
 ```
 

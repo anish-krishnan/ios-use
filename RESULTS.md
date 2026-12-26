@@ -31,7 +31,7 @@ The first Notes guard counted unfocused previews as editors and refused to proce
 
 ### Local routing and navigation checks
 
-Run `zsh evaluate-live.zsh` or `zsh evaluate-live.zsh --q35`. The 19 routing prompts include supported launches, web requests, Maps, rides, inspection and refusals. The 24 navigation checks use 12 synthetic menus in both orders. They test selection from filtered choices. They do not test discovering controls in arbitrary apps.
+Run `zsh scripts/evaluate-live.zsh` or `zsh scripts/evaluate-live.zsh --q35`. The 19 routing prompts include supported launches, web requests, Maps, rides, inspection and refusals. The 24 navigation checks use 12 synthetic menus in both orders. They test selection from filtered choices. They do not test discovering controls in arbitrary apps.
 
 | Mac run | Routing | Next step |
 | --- | ---: | ---: |

@@ -1,6 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
-[[ $# -ge 1 && $# -le 3 ]] || { echo "Usage: zsh stage-qwen.zsh <iPhone device ID> [vl|q35] [existing-byte-count]"; exit 2; }
+cd "${0:A:h:h}"
+[[ $# -ge 1 && $# -le 3 ]] || { echo "Usage: zsh scripts/stage-qwen.zsh <iPhone device ID> [vl|q35] [existing-byte-count]"; exit 2; }
 case ${2:-vl} in
   vl)
     digest=3a859c4dca6883593e389a08987f04762f2a374d475cabc1538360473a72b1da
@@ -23,5 +24,5 @@ if [[ $# == 3 ]]; then
     destination=$destination.tail
 fi
 xcrun devicectl device copy to --device "$1" --domain-type appDataContainer \
-  --domain-identifier com.anishkrishnan.CaliperLab --source "$blob" \
+  --domain-identifier "${IOS_USE_BUNDLE_ID:-com.anishkrishnan.CaliperLab}" --source "$blob" \
   --destination "Library/Caches/$destination" --timeout 1400

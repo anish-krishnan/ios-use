@@ -1,6 +1,6 @@
 #!/bin/zsh
 set -eu
-cd "${0:A:h}"
+cd "${0:A:h:h}"
 mkdir -p .build
 extra=()
 out=.build/evaluate-live-apple

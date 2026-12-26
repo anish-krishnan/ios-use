@@ -1,10 +1,10 @@
 #!/bin/zsh
 # Local native validation using only generated rows in memory.
 set -euo pipefail
-cd "${0:A:h}"
+cd "${0:A:h:h}"
 runtime="$PWD/.build/build-apple/llama.xcframework/macos-arm64_x86_64"
 blobs="$HOME/.ollama/models/blobs"
-[[ $# -le 1 && ( "${1:-cpu}" == cpu || "${1:-cpu}" == metal ) ]] || { echo "Usage: zsh check-vision.zsh [cpu|metal]"; exit 2; }
+[[ $# -le 1 && ( "${1:-cpu}" == cpu || "${1:-cpu}" == metal ) ]] || { echo "Usage: zsh scripts/check-vision.zsh [cpu|metal]"; exit 2; }
 flags=()
 if [[ "${1:-cpu}" == metal ]]; then flags=(-D MAC_BENCH_METAL); fi
 xcrun swiftc -O "${flags[@]}" -target arm64-apple-macos27.0 -swift-version 5 -module-cache-path .build/AgentModules \

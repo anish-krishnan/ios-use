@@ -2,12 +2,12 @@
 # Refresh the private launch index with each developer install. No accounts,
 # container paths, hidden apps, or app data are copied into the index.
 set -euo pipefail
-cd "${0:A:h}"
-[[ $# == 1 || ( $# == 2 && $2 == --index-only ) ]] || { echo 'Usage: zsh install-ios.zsh DEVICE_ID [--index-only]'; exit 2; }
+cd "${0:A:h:h}"
+[[ $# == 1 || ( $# == 2 && $2 == --index-only ) ]] || { echo 'Usage: zsh scripts/install-ios.zsh DEVICE_ID [--index-only]'; exit 2; }
 device="$1"
-bundle=com.anishkrishnan.CaliperLab
+bundle="${IOS_USE_BUNDLE_ID:-com.anishkrishnan.CaliperLab}"
 if (( $# == 1 )); then
-    zsh build-ios.zsh
+    zsh scripts/build-ios.zsh
     app=.build/Device/Build/Products/Debug-iphoneos/ios-use.app
     codesign --verify --deep --strict "$app"
     xcrun devicectl device install app --device "$device" "$app" --timeout 120 --quiet
