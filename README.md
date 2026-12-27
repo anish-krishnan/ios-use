@@ -6,13 +6,13 @@ Try **“Compare Uber, Lyft and Waymo from the Ferry Building to SF City Hall.�
 
 Try **“Set a 10m timer via the Clock app.”** The request authorizes one timer. The phone checks the app and duration without asking again. The [screen planner](Live/GeneralAgent.swift) can select Timers and adjust the individual wheels. Only a verified Clock editor with the exact requested duration can offer Start. **“Is my timer set in Clock?”** is a separate inspection that needs no timer permission.
 
-Try **“In Books, which titles are visible in my library?”** or **“In Books, search for Silver Lake.”** Sol can combine searches, exact result selection, field edits and numeric pickers in one app, then cite the results. See the [native ferry and train tests](RESULTS.md#native-interaction-checks). [Examples and limits](Live/README.md#checking-an-app-with-sol) · [Synthetic scenarios](Sim/General/README.md)
+Try **“In Books, which titles are visible in my library?”** or **“In Books, search for Silver Lake.”** Sol can combine searches, result selection, field edits and numeric pickers in one app, then cite the results. See the [native ferry and train tests](RESULTS.md#direct-input-and-return-visits). [Examples and limits](Live/README.md#checking-an-app-with-sol) · [Synthetic scenarios](Sim/General/README.md)
 
 ## How it works
 
 1. **Understand the request.** With Sol selected, [Sol](App/ChatGPT.swift) sees the original message first, including requests sent through Shortcuts. It proposes a goal, success criteria and [typed tool arguments](Live/SolPlan.swift). Multi-part requests can combine app exploration with native tools. The phone checks the proposed arguments against the user’s words and its local app index.
 2. **Observe.** The [driver](App/Session.m) opens the app and verifies the foreground process. Sol receives accessibility rows, full screenshots when enabled, previous actions and any bundled [app notes](AppKnowledge).
-3. **Act.** Sol chooses a marked control or binds a permitted value to a newly observed field, picker or exact target. The driver checks two fresh snapshots and the actual hit target. It supplies the gesture coordinates and any approved text. No coordinates or keystrokes come from a screen decision.
+3. **Act.** Sol can tap a control or request typing, replacement or a picker value by current element ID. The phone matches the value to an approved source and handles [focus, clearing and entry](Live/DirectInput.swift). It checks fresh snapshots, the actual hit target and the identity of the control between steps.
 4. **Verify.** The next observation checks the effect. Stale controls can be reconsidered. Uncertain dispatch locks further input. The loop can continue, ask a question, stop or finish with evidence. Clock requires a decreasing countdown consistent with the approved duration.
 5. **Reply.** After execution ends, Sol writes the answer from the [phone’s recorded result](Live/FinalResponse.swift). The phone checks the outcome, evidence references, numbers and required warnings. If the reply fails those checks, the chat shows the local result. Expand the steps to see the evidence.
 

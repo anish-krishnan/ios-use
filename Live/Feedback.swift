@@ -82,16 +82,6 @@ struct FareSample {
     }
 }
 
-extension PhoneApp {
-    var fareTitle: String {
-        switch self {
-        case .uber: "UberX"
-        case .lyft: "Lyft Standard"
-        default: rawValue
-        }
-    }
-}
-
 struct FareRow: Identifiable, Codable, Sendable {
     let provider: PhoneApp
     let amount: String?

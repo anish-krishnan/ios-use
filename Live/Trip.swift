@@ -5,18 +5,6 @@ import Foundation
 struct RouteInput: Codable, Equatable, Sendable {
     let pickup: String
     let dropoff: String
-    static func parse(_ request: String) -> RouteInput? {
-        let clean = request.trimmingCharacters(in:.whitespacesAndNewlines.union(.init(charactersIn:"!?.")))
-        guard let from = clean.range(of:" from ",options:.caseInsensitive),
-              let to = clean.range(of:" to ",options:.caseInsensitive,range:from.upperBound..<clean.endIndex) else { return nil }
-        let pickup = String(clean[from.upperBound..<to.lowerBound]).trimmingCharacters(in:.whitespaces)
-        let dropoff = String(clean[to.upperBound...]).trimmingCharacters(in:.whitespaces)
-        guard pickup.caseInsensitiveCompare(dropoff) != .orderedSame,
-              [pickup,dropoff].allSatisfy({ value in
-                  (2...100).contains(value.count) && ![" from "," to "," via "," then "," and "," or "].contains { value.lowercased().contains($0) }
-              }) else { return nil }
-        return RouteInput(pickup:pickup,dropoff:dropoff)
-    }
 }
 
 struct MapPoint: Equatable, Sendable {
@@ -182,15 +170,6 @@ extension RoutePreview {
 
 enum TravelMode: String, CaseIterable, Sendable, Codable {
     case transit, walking, driving
-    static func parse(_ request: String) -> Self? {
-        guard let from = request.range(of:" from ",options:.caseInsensitive) else { return nil }
-        let prefix = String(request[..<from.lowerBound])
-        let methods: [(Self,[String])] = [(.transit,["transit","public transportation","bus","train"]),
-                                         (.walking,["walk","walking","on foot"]),
-                                         (.driving,["drive","driving","by car"])]
-        let matches = methods.filter { $0.1.contains { IntentGate.containsWord($0,in:prefix) } }
-        return matches.count == 1 ? matches[0].0 : nil
-    }
 }
 
 // A catalog is scoped to the user's resolved venue and retained for one run.
@@ -312,6 +291,13 @@ extension RoutePreview {
 }
 
 extension PhoneApp {
+    var fareTitle: String {
+        switch self {
+        case .uber: "UberX"
+        case .lyft: "Lyft Standard"
+        default: rawValue
+        }
+    }
     var singleProduct:Bool { self == .waymo }
     var standardProduct:String { self == .lyft ? "Standard" : fareTitle }
 }

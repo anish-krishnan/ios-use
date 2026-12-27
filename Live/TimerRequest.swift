@@ -40,9 +40,18 @@ struct TimerRequest: Equatable, Sendable {
     static func quotedDuration(_ literal:String,in input:String) -> Self? {
         guard !literal.isEmpty, let range = input.range(of:literal),
               input[..<range.lowerBound].last.map({ $0.isWhitespace }) ?? true,
-              input[range.upperBound...].first.map({ $0.isWhitespace || ".,?!".contains($0) }) ?? true,
-              !input[..<range.lowerBound].contains(where:\.isNumber),
-              !input[range.upperBound...].contains(where:\.isNumber) else { return nil }
+              input[range.upperBound...].first.map({ $0.isWhitespace || ".,?!".contains($0) }) ?? true else { return nil }
+        // Reject fragments of one compound interval and competing alternatives.
+        // A separate calculation, address or other number is not a duration choice.
+        let left = String(input[..<range.lowerBound]), right = String(input[range.upperBound...])
+        let unit = #"(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)"#
+        let number = "(?:[0-9]{1,5}|" + numbers.keys.sorted().joined(separator:"|") + ")"
+        let gap = #"\s*,?\s*(?:and|or|to|[-–—/])?\s*"#
+        let part = #"\b"# + number + #"[\s-]*"# + unit + #"\b"#
+        guard left.range(of:part + gap + "$",options:[.regularExpression,.caseInsensitive]) == nil,
+              right.range(of:"^" + gap + part,options:[.regularExpression,.caseInsensitive]) == nil,
+              left.range(of:#"\b[0-9]+\s+(or|to)\s*$"#,options:[.regularExpression,.caseInsensitive]) == nil
+        else { return nil }
         return try? interval(literal)
     }
 

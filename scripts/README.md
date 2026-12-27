@@ -48,7 +48,7 @@ Prefix each command with `zsh scripts/`. Keep the same `IOS_USE_BUNDLE_ID` for a
 | `benchmark-chat.zsh vl q35` | Run the native chat benchmark on the Mac. |
 | `benchmark-phone.zsh DEVICE_ID q35` | Restart the Debug app and copy the benchmark report. Use `vl` for Qwen3-VL. |
 | `check-navigation.zsh` | Test the native screen and input checks and Swift planning on the Mac. |
-| `check-clock.zsh` | Run nine fictional ferry, train and gallery scenarios through native permission checks, then verify a simulated Clock countdown. Report scripted decisions, simulated gestures, recoveries, unsafe dispatches, approvals, extra prompts and elapsed time. |
+| `check-clock.zsh` | Run thirteen fictional scenarios including ferry, train, gallery and cross-app reads through native permission checks, then verify a simulated Clock countdown. Report scripted decisions, simulated gestures, recoveries, unsafe dispatches, approvals, extra prompts and elapsed time. |
 | `check-general.zsh` | Run the frozen fictional navigation scenarios and negative checks. |
 | `check-intents.zsh` | Print plans for sample requests. |
 | `check-building.zsh` | Query Apple Maps for a public pickup landmark. |

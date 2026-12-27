@@ -1293,15 +1293,12 @@ extension GeneralAgentTests {
             if !binding.isEmpty { row["binding"] = binding }
             let page = try XCTUnwrap(AgentPage(app:"Example",snapshot:["rows":[row]]))
             var granted = GeneralAgent(goal:"Test",app:"Example",effect:effect)
-            let bound:Interaction.Grant = kind == "tap" ? .tap("Spring") : .entry("Title","Spring")
-            if !binding.isEmpty { granted.didBind(bound) }
             var read = GeneralAgent(goal:"Test",app:"Example")
             let accepted = try await granted.decide(page,using:move)
             let refused = try await read.decide(page,using:move)
-            XCTAssertEqual(accepted,.navigate(0),kind)
+            XCTAssertEqual(accepted,binding.isEmpty ? .navigate(0) : .stop,kind)
             XCTAssertEqual(refused,.stop,kind)
             var attempt = GeneralAgent(goal:"Test",app:"Example",effect:effect)
-            if !binding.isEmpty { attempt.didBind(bound) }
             let modified = try await attempt.decide(page,using:Stub(replyText:#"{"action":"navigate","rows":[1],"question":"","text":"send"}"#))
             XCTAssertEqual(modified,.stop)
         }
@@ -1394,14 +1391,14 @@ extension SolRequestTests {
 extension GeneralAgentTests {
     func testExactSuggestionIsOptionalAndCanOnlyBeSelectedOnce() async throws {
         let effect = Interaction.task(try TaskScope(criteria:[],sources:["Oakland"],request:"Oakland"))
-        XCTAssertTrue(try XCTUnwrap(effect.confirmation(in:"Example")).contains("exact search result"))
+        XCTAssertTrue(try XCTUnwrap(effect.confirmation(in:"Example")).contains("unique matching search result"))
         var field = AgentRow("Search field",role:"field",binding:"entry")
         field.matched = true
         let result = AgentRow("Oakland",role:"cell",navigation:"tap",binding:"result")
         let page = AgentPage(app:"Example",rows:[result,field])
         let move = Stub(replyText:#"{"action":"navigate","rows":[1],"question":""}"#)
         var planner = GeneralAgent(goal:"Test",app:"Example",effect:effect)
-        planner.didBind(.entry(nil,"Oakland"))
+        planner.didInput(.entry(nil,"Oakland"),outcome:.verified)
         var direct = planner
         let finish = try await direct.decide(page,using:Stub(replyText:#"{"action":"finish","rows":[1],"question":""}"#))
         XCTAssertEqual(finish,.finish([0]))
@@ -1414,29 +1411,29 @@ extension GeneralAgentTests {
 
     func testUnusedPermissionNeverBecomesARequiredStep() async throws {
         let effect = Interaction.task(try TaskScope(criteria:[],sources:["Oakland","two","Details"],request:"Oakland two Details"))
-        let grants:[Interaction.Grant] = [.entry(nil,"Oakland"),.picker("passengers",2),.tap("Details")]
         let finish = Stub(replyText:#"{"action":"finish","rows":[1],"question":""}"#)
-        let move = Stub(replyText:#"{"action":"navigate","rows":[1],"question":""}"#)
+        let move = Stub(replyText:#"{"action":"tap","rows":[1],"question":""}"#)
         var field = AgentRow("Search field",role:"field",binding:"entry")
         field.matched = true
         var picker = AgentRow("Passengers · 2",role:"picker")
         picker.key = "passengers"
         picker.desired = 2
         picker.current = 2
-        let tap = AgentRow("Details",role:"button",navigation:"tap",binding:"target")
+        var tap = AgentRow("Details",role:"button")
+        tap.candidate = "target"; tap.label = "Details"
         func page(_ rows:[AgentRow]) -> AgentPage { .init(app:"Example",rows:rows) }
         for rows in [[field],[picker],[field,picker],[field,picker,tap]] {
             var planner = GeneralAgent(goal:"Test",app:"Example",effect:effect)
-            for grant in grants { planner.didBind(grant) }
             let result = try await planner.decide(page(rows),using:finish)
             XCTAssertEqual(result,.finish([0]))
             XCTAssertFalse(planner.verifiedGrants.contains(.tap("Details")))
         }
         var planner = GeneralAgent(goal:"Test",app:"Example",effect:effect)
-        for grant in grants { planner.didBind(grant) }
+        planner.didInput(.entry(nil,"Oakland"),outcome:.verified)
+        planner.didInput(.picker("passengers",2),outcome:.verified)
         let first = try await planner.decide(page([tap,field,picker]),using:move)
-        XCTAssertEqual(first,.navigate(0))
-        planner.didSend(tap)
+        XCTAssertEqual(first,.input(0,.tap("Details"),false))
+        planner.didInput(.tap("Details"),outcome:.sent)
         let sentBy = Date()
         let receipt = planner.observation(page([AgentRow("Results")]),citing:[0])
         let sent = try XCTUnwrap(receipt.facts.first { $0.subject == "Tap sent only" })
@@ -1456,21 +1453,23 @@ extension GeneralAgentTests {
     }
 
     func testUnverifiedEntryCannotDisappearOrBorrowAnotherMatch() async throws {
-        let effect = Interaction.task(try TaskScope(criteria:[],sources:["Oakland","Berkeley"],request:"Oakland Berkeley"))
         var from = AgentRow("From",role:"field",navigation:"type",binding:"entry",focused:true)
         from.key = "From"
         var to = AgentRow("To",role:"field",binding:"entry")
         to.key = "To"
         to.matched = true
         for rows in [[to],[to,from]] {
-            var planner = GeneralAgent(goal:"Test",app:"Example",effect:effect)
-            planner.didBind(.entry("From","Oakland"))
-            planner.didBind(.entry("To","Berkeley"))
-            planner.didSend(from)
-            do {
-                _ = try await planner.decide(.init(app:"Example",rows:rows),using:Stub(replyText:"{}"))
-                XCTFail("Missing verified From field")
-            } catch { XCTAssertTrue(error is LiveIssue) }
+            var start = AgentRow("From",role:"field")
+            start.candidate = "field"; start.label = "From"
+            from.label = "From"
+            var reads = 0, sends = 0
+            let outcome = try await DirectInput.run(page:.init(app:"Example",rows:[start]),index:0,
+                grant:.entry("From","Oakland"),replace:false,bind:{ .verified },read:{
+                    reads += 1
+                    return AgentPage(app:"Example",rows:reads == 1 ? [from] : rows)
+                },send:{ _ in sends += 1; return .sent })
+            XCTAssertEqual(outcome,.uncertain)
+            XCTAssertEqual(sends,1)
         }
     }
 }
@@ -1613,19 +1612,29 @@ extension SolRequestTests {
 
     func testTaskChecksAppScopeResultSupportAndOneShotEffects() throws {
         let text = "Compare Trail Atlas and Maps for a walk between Pier and Library, then start a 10m timer."
-        var task = try SolTask(goal:text,apps:["Trail Atlas","Maps"],criteria:["route","duration","countdown"],sources:["Pier","Library"])
+        var task = try SolTask(goal:text,apps:["Trail Atlas","Maps"],criteria:["route","duration","countdown"],sources:["Pier","Library"],receipts:[.screen,.travel,.timer],subjects:["Trail Atlas","","10m"])
         let read = SolPlan.explore(.init(app:trail,goal:text))
         XCTAssertThrowsError(try task.reserve(.explore(.init(app:clock,goal:text))))
         try task.reserve(read)
-        task.accept(.init(.observed,[.init("Trail Atlas","2 km")]))
+        task.accept(.init(.observed,[.init("Trail Atlas","2 km")],receipt:.screen))
+        XCTAssertEqual(task.remaining,[2,3])
         XCTAssertFalse(task.canFinish([1,1,1]))
         XCTAssertThrowsError(try task.reserve(read))
         let trip = RouteInput(pickup:"Pier",dropoff:"Library")
         try task.reserve(.job(.travel(trip,.walking)))
-        task.accept(.init(.verified,[.init("Maps","23 min")]))
+        task.accept(.init(.verified,[.init("Maps","23 min")],receipt:.travel))
+        XCTAssertEqual(task.remaining,[3])
+        XCTAssertFalse(task.canFinish([1,2,2]))
+        var forged = task
+        try forged.reserve(.tool(.timer(.init(seconds:600))))
+        forged.accept(.init(.verified,[.init("Clock","10 minutes")],receipt:.screen))
+        XCTAssertEqual(forged.remaining,[3])
+        XCTAssertFalse(forged.canFinish([1,2,3]))
         let timer = SolPlan.tool(.timer(.init(seconds:600)))
         try task.reserve(timer)
-        task.accept(.init(.verified,[.init("Timer","10 minutes")]))
+        task.accept(.init(.verified,[.init("Timer","10 minutes")],required:["10 minutes"],receipt:.timer))
+        XCTAssertTrue(task.remaining.isEmpty)
+        XCTAssertFalse(task.canFinish([2,1,3]))
         XCTAssertThrowsError(try task.reserve(timer))
         XCTAssertFalse(task.canFinish([1,2]))
         XCTAssertFalse(task.canFinish([1,2,4]))
@@ -1676,62 +1685,140 @@ extension SolRequestTests {
 }
 
 extension GeneralAgentTests {
-    func testFreshCandidateBindingAfterRecoverableDenial() async throws {
-        let scope = try TaskScope(criteria:["Find departures"],sources:["Oakland"],request:"Oakland")
-        var planner = GeneralAgent(goal:"Oakland",app:"Rail",effect:.task(scope))
-        var row = AgentRow("Station",role:"field")
-        row.candidate = "search"
-        let page = AgentPage(app:"Rail",rows:[row])
-        let wrong = try await planner.decide(page,using:Stub(replyText:#"{"action":"navigate","rows":[1],"question":""}"#))
-        XCTAssertEqual(wrong,.wait)
-        let bound = try await planner.decide(page,using:Stub(replyText:#"{"action":"bind","rows":[1],"source":1,"question":""}"#))
-        XCTAssertEqual(bound,.bind(0,.entry(nil,"Oakland")))
+    func testUncertainInputCanOnlyReportAnObservationOfTheSameUniqueControl() {
+        var original = AgentRow("Search",role:"field")
+        original.nativeID = "destination"
+        var visible = AgentRow("Search",role:"field",binding:"entry")
+        visible.nativeID = original.nativeID
+        visible.matched = true
+        func observed(_ rows:[AgentRow]) -> PhoneResult.Fact? {
+            DirectInput.observedValue(on:.init(app:"Rail",rows:rows),original:original,grant:.entry(nil,"Oakland"))
+        }
+        XCTAssertEqual(observed([visible])?.verification,.observed)
+        XCTAssertEqual(observed([visible])?.value,"Oakland")
+        XCTAssertNil(observed([visible,visible]))
+        var changed = visible
+        changed.nativeID = "departure"
+        XCTAssertNil(observed([changed]))
+        visible.matched = false
+        XCTAssertNil(observed([visible]))
     }
 
-    func testStaleIsRetryableAndUncertainCannotReplay() async throws {
-        let effect = Interaction.task(try TaskScope(criteria:[],sources:["Oakland"],request:"Oakland"))
-        let move = Stub(replyText:#"{"action":"navigate","rows":[1],"question":""}"#)
-        var planner = GeneralAgent(goal:"Oakland",app:"Rail",effect:effect)
-        planner.didBind(.entry("City","Oakland"))
-        var field = AgentRow("City",role:"field",navigation:"type",binding:"entry",focused:true)
-        field.key = "City"
-        let page = AgentPage(app:"Rail",rows:[field])
-        for _ in 0..<2 {
-            let step = try await planner.decide(page,using:move)
-            XCTAssertEqual(step,.navigate(0))
-            planner.record(.stale)
+    func testDirectActionsUseOnlyAuthorizedValuesAndFreshRows() async throws {
+        let scope = try TaskScope(criteria:["Find departures"],sources:["Oakland","two"],request:"Oakland two")
+        var row = AgentRow("Station",role:"field")
+        row.candidate = "search"
+        var picker = AgentRow("Travelers",role:"picker")
+        picker.candidate = "picker"; picker.label = "Travelers"
+        let page = AgentPage(app:"Rail",rows:[row,picker])
+        let type = Stub(replyText:#"{"action":"type","rows":[1],"text":"Oakland","question":""}"#)
+        for visual in [true,false] {
+            var planner = GeneralAgent(goal:"Oakland two",app:"Rail",hasImage:visual,effect:.task(scope))
+            let step = try await planner.decide(page,using:type)
+            XCTAssertEqual(step,.input(0,.entry(nil,"Oakland"),false))
+            planner.didInput(.entry(nil,"Oakland"),outcome:.stale)
+            let second = try await planner.decide(.init(app:"Rail",rows:[picker,row]),using:Stub(replyText:#"{"action":"type","rows":[2],"text":"Oakland","question":""}"#))
+            XCTAssertEqual(second,.input(1,.entry(nil,"Oakland"),false))
+            planner.didInput(.entry(nil,"Oakland"),outcome:.verified)
+            let adjust = try await planner.decide(page,using:Stub(replyText:#"{"action":"adjust_picker","rows":[2],"value":2,"question":""}"#))
+            XCTAssertEqual(adjust,.input(1,.picker("Travelers",2),false))
+            let repeated = try await planner.decide(page,using:type)
+            XCTAssertEqual(repeated,.stop)
         }
-        planner.record(.uncertain)
-        let replay = try await planner.decide(page,using:move)
-        XCTAssertEqual(replay,.stop)
-        var current = field
-        current.matched = true
-        XCTAssertNil(planner.verifiedEffect(of:field,on:page))
-        XCTAssertNil(planner.verifiedEffect(of:field,on:.init(app:"Other",rows:[current])))
-        XCTAssertNil(planner.verifiedEffect(of:field,on:.init(app:"Rail",rows:[current,current])))
-        XCTAssertEqual(planner.verifiedEffect(of:field,on:.init(app:"Rail",rows:[current])),0)
-        current.key = "Other"
-        XCTAssertNil(planner.verifiedEffect(of:field,on:.init(app:"Rail",rows:[current])))
+        for json in [
+            #"{"action":"bind","rows":[1],"source":1,"question":""}"#,
+            #"{"action":"type","rows":[1],"text":"Injected","question":""}"#,
+            #"{"action":"type","rows":[2],"text":"Oakland","question":""}"#,
+            #"{"action":"replace_text","rows":[1],"text":"Oakland","question":""}"#,
+            #"{"action":"adjust_picker","rows":[2],"value":20,"question":""}"#
+        ] {
+            var planner = GeneralAgent(goal:"Oakland two",app:"Rail",effect:.task(scope))
+            let action = try await planner.decide(page,using:Stub(replyText:json))
+            XCTAssertEqual(action,.stop)
+        }
+    }
+
+    func testDirectReplacementChecksEveryIntermediateIdentityAndNeverReplays() async throws {
+        var original = AgentRow("Search",role:"field")
+        original.candidate = "search"; original.hasValue = true; original.localValue = "old"
+        original.nativeID = "search1"
+        let start = AgentPage(app:"Rail",rows:[original])
+        func field(_ kind:String?,_ value:String,matched:Bool = false) -> AgentRow {
+            var item = AgentRow("Search",role:"field",navigation:kind,binding:"entry",focused:kind != "focus")
+            item.hasValue = !value.isEmpty; item.localValue = value; item.matched = matched; item.nativeID = "search1"
+            return item
+        }
+        let clear = AgentRow("Clear",role:"button",navigation:"clearField",binding:"entry")
+        for mode in ["ok","changed","uncertain","stale","duplicate","notAuthorized"] {
+            var events = [String](), n = 0
+            var target = field(nil,"old")
+            if mode == "changed" { target.nativeID = "search2" }
+            let pages = [[field("focus","old")],mode == "duplicate" ? [clear,target,clear] : [clear,target],
+                         [field("type","")],[field(nil,"Oakland",matched:true)]]
+            let effect = try await DirectInput.run(page:start,index:0,grant:.entry(nil,"Oakland"),replace:mode != "notAuthorized",
+                bind:{ .verified },read:{ defer { n += 1 }; return AgentPage(app:"Rail",rows:pages[n]) },send:{ id in
+                    let kind = pages[n-1][id].navigation ?? "missing"
+                    events.append(kind)
+                    if mode == "uncertain", kind == "type" { return .uncertain }
+                    if mode == "stale", kind == "type" { return .stale }
+                    return .sent
+                })
+            switch mode {
+            case "ok": XCTAssertEqual(effect,.verified); XCTAssertEqual(events,["focus","clearField","type"])
+            case "notAuthorized": XCTAssertEqual(effect,.denied); XCTAssertEqual(events,[])
+            case "changed","duplicate": XCTAssertEqual(events,["focus"]); XCTAssertNotEqual(effect,.verified)
+            default: XCTAssertEqual(effect,.uncertain); XCTAssertEqual(events.filter { $0 == "type" }.count,1)
+            }
+        }
     }
 }
 
-extension GeneralAgentTests {
-    func testDuplicateBindingReobservesWithoutDispatchOrChangingSource() async throws {
-        let goal = "Oakland two"
-        let policy = try TaskScope(criteria:[],sources:["Oakland","two"],request:goal)
-        var planner = GeneralAgent(goal:goal,app:"Rail",effect:.task(policy))
-        planner.didBind(.entry(nil,"Oakland"))
-        let field = AgentRow("Search field",role:"field",navigation:"focus",binding:"entry")
-        let page = AgentPage(app:"Rail",rows:[field])
-        let duplicate = Stub(replyText:#"{"action":"bind","rows":[1],"source":1,"question":""}"#)
-        var changed = planner
-        let rejected = try await changed.decide(page,using:Stub(replyText:#"{"action":"bind","rows":[1],"source":2,"question":""}"#))
-        XCTAssertEqual(rejected,.stop)
-        let recovery = try await planner.decide(page,using:duplicate)
-        XCTAssertEqual(recovery,.wait)
-        XCTAssertTrue(planner.consumed.isEmpty)
-        let fresh = AgentPage(app:"Rail",rows:[AgentRow("Other"),field])
-        let proposal = try await planner.decide(fresh,using:Stub(replyText:#"{"action":"navigate","rows":[2],"question":""}"#))
-        XCTAssertEqual(proposal,.navigate(1))
+extension SolRequestTests {
+    func testSimpleLaunchRequiresOnlyOnePlanningCall() async throws {
+        let message = "Open Clock"
+        let model = Reply(original:message,json:#"{"action":"openApp","query":"Clock"}"#,permission:"STOP")
+        guard case .tool(.open("Clock")) = try await SolPlan.interpret(message,using:model,allowed:allowed)
+        else { return XCTFail("A simple launch shouldn't require a second inference.") }
+    }
+
+    func testMixedTimerAndTimeArithmeticAreBoundToDifferentDurations() async throws {
+        let text = "Start a 10-minute timer in Clock and tell me what time it will be in 30 minutes."
+        let model = Reply(original:text,json:#"{"action":"task","query":"","apps":["Clock"],"criteria":["timer","future time"],"receipts":["timer","time"],"subjects":["10-minute","30 minutes"]}"#)
+        guard case .task(var task) = try await SolPlan.interpret(text,using:model,allowed:allowed) else { return XCTFail() }
+        XCTAssertEqual(TimerRequest.quotedDuration("10-minute",in:text)?.seconds,600)
+        XCTAssertEqual(TimerRequest.quotedDuration("30 minutes",in:text)?.seconds,1800)
+        XCTAssertThrowsError(try task.reserve(.explore(.init(app:clock,goal:text,effect:.clockTimer(.init(seconds:1800))))))
+        try task.reserve(.explore(.init(app:clock,goal:text,effect:.clockTimer(.init(seconds:600)))))
+        task.accept(.init(.verified,[.init("Clock","Started 10 minutes")],required:["10 minutes"],receipt:.timer))
+        let calculation = try ObjectiveScope(goal:text,interval:"30 minutes",route:nil,mode:nil,unit:nil,local:false,future:true)
+        try task.reserve(.objective(calculation))
+        task.accept(.init(.verified,[.init("Device calculation","11:30")],receipt:.time))
+        XCTAssertTrue(task.canFinish([1,2]))
+        for other in ["10m or 30m","30m or 10m","10m and 30 seconds","1h 10m","-10m","10m30s"] {
+            XCTAssertNil(TimerRequest.quotedDuration("10m",in:other),other)
+        }
+        let status = "Is my 10m timer running in Clock?"
+        let wrong = Reply(original:status,json:#"{"action":"timer","query":"Clock","duration":"10m"}"#,permission:"createTimer")
+        do {
+            _ = try await SolPlan.interpret(status,using:wrong,allowed:allowed) { [clock] }
+            XCTFail("Two incorrect model decisions cannot turn a read into a timer.")
+        } catch { XCTAssertTrue(error is LiveIssue) }
+    }
+
+    func testRevisitUsesNewEvidenceAndKeepsConsumedInputs() throws {
+        let goal = "Look for Oakland in Trail Atlas, read Clock, then check Trail Atlas again"
+        var task = try SolTask(goal:goal,apps:["Trail Atlas","Clock"],criteria:["initial","clock","updated"],
+                               receipts:[.screen,.screen,.screen],subjects:["Trail Atlas","Clock","Trail Atlas"])
+        let edit = SolPlan.explore(.init(app:trail,goal:goal,effect:.task(try TaskScope(criteria:[],sources:["Oakland"],request:goal))))
+        try task.reserve(edit)
+        task.consume(["oakland"],in:trail)
+        task.accept(.init(.observed,[.init("Trail Atlas","11:00")],receipt:.screen))
+        try task.reserve(.explore(.init(app:clock,goal:goal)))
+        task.accept(.init(.observed,[.init("Clock","11:02")],receipt:.screen))
+        XCTAssertThrowsError(try task.reserve(edit))
+        try task.reserve(.explore(.init(app:trail,goal:goal)))
+        task.accept(.init(.observed,[.init("Trail Atlas","11:05")],receipt:.screen))
+        XCTAssertFalse(task.canFinish([3,2,1]))
+        XCTAssertTrue(task.canFinish([1,2,3]))
     }
 }

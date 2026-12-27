@@ -6,8 +6,9 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 mkdir -p .build/Clock
-xcrun clang -target arm64-apple-macos27.0 -fobjc-arc -fmodules -c App/Screen.m -o .build/Clock/Screen.o
-xcrun clang -target arm64-apple-macos27.0 -fobjc-arc -fmodules -c App/ClockPolicy.m -o .build/Clock/ClockPolicy.o
+for source in Screen ClockPolicy WaymoPolicy; do
+    xcrun clang -target arm64-apple-macos27.0 -fobjc-arc -fmodules -c "App/$source.m" -o ".build/Clock/$source.o"
+done
 xcrun swiftc -swift-version 5 -target arm64-apple-macos27.0 -import-objc-header App/Screen.h \
-    Live/*.swift Tools/ClockBench.swift Tools/InteractionBench.swift .build/Clock/Screen.o .build/Clock/ClockPolicy.o -o .build/Clock/check
+    Live/*.swift Tools/ClockBench.swift Tools/InteractionBench.swift .build/Clock/{Screen,ClockPolicy,WaymoPolicy}.o -o .build/Clock/check
 .build/Clock/check

@@ -1,3 +1,4 @@
+#import "WaymoPolicy.h"
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 
@@ -15,6 +16,8 @@ FOUNDATION_EXPORT NSString * _Nonnull UberPreviewFact(id _Nonnull root, NSString
 FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull VisibleRows(id _Nonnull root);
 // A navigation marker requires native structure. Ordinary rows are evidence only.
 FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull IndexedPage(id _Nonnull root);
+// A task can carry a user-supplied search and choice on clarification. This
+// allows only a unique matching suggestion while the existing query is visible.
 FOUNDATION_EXPORT NSDictionary * _Nullable InteractionScope(NSArray<NSDictionary<NSString *,NSString *> *> * _Nonnull grants, BOOL clock);
 // Bind only a verified user source to a matching, newly observed candidate.
 // This changes authorization, never dispatches an event, and invalidates row IDs.
@@ -25,8 +28,6 @@ FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull InteractionPage(id _Non
 FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull PreviewPage(id _Nonnull root, NSDictionary<NSString *,NSString *> * _Nonnull route);
 FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull PreviewPageWithSelections(id _Nonnull root,
     NSDictionary<NSString *,NSString *> * _Nonnull route, NSString * _Nonnull bundle, NSSet<NSString *> * _Nonnull selections);
-FOUNDATION_EXPORT BOOL VisibleLocationChoice(NSArray * _Nonnull lines, NSDictionary * _Nonnull page,
-    NSDictionary * _Nonnull action, NSString * _Nonnull pickup);
 FOUNDATION_EXPORT NSString * _Nonnull RidePreviewFact(id _Nonnull root, NSString * _Nonnull bundle, NSString * _Nonnull pickup, NSString * _Nonnull dropoff);
 FOUNDATION_EXPORT NSString * _Nullable FareWithCorrectedBadge(NSArray<NSDictionary *> * _Nonnull rows, NSArray<NSDictionary *> * _Nonnull badges);
 FOUNDATION_EXPORT NSString * _Nullable VisualStandardFare(NSArray<NSDictionary *> * _Nonnull rows);

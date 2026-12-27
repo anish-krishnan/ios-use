@@ -91,33 +91,6 @@ private struct ScreenSelection {
     var rows: [Int]
 }
 
-// A reader can omit a qualifier even when prompted. A forecast from another
-// place or day is worse than an explicit miss. Check the evidence itself,
-// without assuming any particular screen layout or list of supported cities.
-enum ForecastScope {
-    static func validated(_ rows:[String], goal:String) -> [String] {
-        guard !rows.isEmpty else { return [] }
-        let days = ["monday","tuesday","wednesday","thursday","friday","saturday","sunday",
-                    "tomorrow","tonight","yesterday"]
-        let asked = days.filter { IntentGate.containsWord($0,in:goal) }
-        let relevant = rows.filter { row in
-            !days.contains { !asked.contains($0) && IntentGate.containsWord($0,in:row) }
-        }
-        let excerpt = Array(relevant.prefix(3))
-        let text = excerpt.joined(separator:" • ")
-        guard asked.allSatisfy({ IntentGate.containsWord($0,in:text) }) else { return [] }
-        let words = goal.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        let delimiters = Set(days + ["today","now","right","this","on","please","like","in","for","at"])
-        for index in words.indices where ["in","for","at"].contains(words[index]) {
-            var target = words.dropFirst(index+1).prefix { !delimiters.contains($0) }.joined(separator:" ")
-            if target.hasPrefix("the ") { target = String(target.dropFirst(4)) }
-            if target.isEmpty || ["weather","weather app","my location","here","me","rain","snow"].contains(target) { continue }
-            guard IntentGate.containsWord(target,in:text) else { return [] }
-        }
-        return excerpt
-    }
-}
-
 // Data flows one way: a selected quotation can be displayed but cannot become a tool call.
 struct ScreenReader {
     var engine:(any ChatInference)? = nil

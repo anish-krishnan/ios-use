@@ -8,7 +8,7 @@ frameworks="$dev/Library/Frameworks"
 root="$PWD/.build/Navigation"
 mkdir -p "$root"/{Screen,Planner}.xctest/Contents/MacOS
 xcrun clang -fobjc-arc -fmodules -framework Foundation -framework CoreGraphics -framework XCTest \
-  -F "$frameworks" -Wl,-rpath,"$frameworks" -bundle App/Screen.m App/ClockPolicy.m Tests/ScreenTests.m \
+  -F "$frameworks" -Wl,-rpath,"$frameworks" -bundle App/Screen.m App/ClockPolicy.m App/WaymoPolicy.m Tests/ScreenTests.m \
   -o "$root/Screen.xctest/Contents/MacOS/Screen"
 xcrun xctest "$root/Screen.xctest"
 xcrun swiftc -swift-version 5 -target arm64-apple-macos27.0 -I "$dev/usr/lib" -L "$dev/usr/lib" \

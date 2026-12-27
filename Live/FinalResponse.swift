@@ -3,11 +3,16 @@ import Foundation
 // The executor produces this record before any prose is generated. It holds
 // selected evidence only, never a session, tool calls, screenshots or a draft.
 struct PhoneResult: Codable, Equatable, Sendable {
+    // Only the executor stamps a result. A matching claim or a citation
+    // in generated prose cannot substitute for an execution receipt.
+    enum Receipt: String, Codable, Sendable {
+        case timer, note, shutter, launched, web, places, travel, time, screen, preview
+    }
     enum Outcome: String, Codable, Sendable {
         case verified, observed, partial, needsInput, unverified, blocked
     }
     struct Fact: Codable, Equatable, Sendable {
-        enum Kind: String, Codable, Sendable { case estimate, comparison }
+        enum Kind: String, Codable, Sendable { case estimate, comparison, input }
 
         let source: String
         let value: String
@@ -44,13 +49,16 @@ struct PhoneResult: Codable, Equatable, Sendable {
     }
 
     let outcome: Outcome
+    let receipt: Receipt?
     let facts: [Fact]
     let observedAt: Date?
     // Protect exact quantities and any essential safety notice.
     let required: [String]
 
-    init(_ outcome: Outcome, _ facts: [Fact], required: [String] = [], observedAt: Date = .now) {
+    init(_ outcome: Outcome, _ facts: [Fact], required: [String] = [], observedAt: Date = .now,
+         receipt: Receipt? = nil) {
         self.outcome = outcome
+        self.receipt = receipt
         self.facts = facts
         self.required = required
         self.observedAt = observedAt
@@ -68,14 +76,14 @@ struct PhoneResult: Codable, Equatable, Sendable {
         let prior = completed.map { grant,seen -> Fact in
             switch grant {
             case .entry(let field,let value):
-                return Fact(page.app,value,subject:field ?? "search",verification:.verified,observedAt:seen)
+                return Fact(page.app,value,subject:field ?? "search",verification:.verified,observedAt:seen,kind:.input)
             case .picker(let label,let value):
-                return Fact(page.app,String(value),subject:label ?? "picker",verification:.verified,observedAt:seen)
+                return Fact(page.app,String(value),subject:label ?? "picker",verification:.verified,observedAt:seen,kind:.input)
             case .tap(let label):
-                return Fact(page.app,label,subject:"Tap sent only",verification:.observed,observedAt:seen)
+                return Fact(page.app,label,subject:"Tap sent only",verification:.observed,observedAt:seen,kind:.input)
             }
         }
-        return Self(.observed,visible + prior)
+        return Self(.observed,visible + prior,receipt:.screen)
     }
 
     static func fares(_ rows: [FareRow], summary: String, complete: Bool,
@@ -98,7 +106,7 @@ struct PhoneResult: Codable, Equatable, Sendable {
                               subject:"Route comparison",verification:status,observedAt:now,
                               kind:.comparison,route:endpoints)
         let booking = Fact("Booking","No ride booked.",verification:.verified)
-        return Self(status,[comparison,booking] + estimates,required:[booking.value],observedAt:now)
+        return Self(status,[comparison,booking] + estimates,required:[booking.value],observedAt:now,receipt:.preview)
     }
 }
 
@@ -126,7 +134,8 @@ struct TaskEvidence: Sendable {
         let required = final.required + warnings.filter { !final.required.contains($0) }
         let status: PhoneResult.Outcome = incomplete && [.verified,.observed].contains(final.outcome)
             ? .partial : final.outcome
-        return PhoneResult(status,facts,required:required,observedAt:final.observedAt ?? .distantPast)
+        return PhoneResult(status,facts,required:required,observedAt:final.observedAt ?? .distantPast,
+                           receipt:final.receipt)
     }
 }
 
@@ -175,6 +184,52 @@ enum FinalResponse {
     Include required warnings.
     """
 
+    // Protect independent measurements as whole claims. A previous control
+    // echo (for example a passenger count repeated on the departures row)
+    // is supporting context, not another measurement.
+    private static func linkedClaims(_ result: PhoneResult) -> Set<Int> {
+        let facts = result.facts
+        let rows = facts.filter { $0.kind == nil && ($0.verification ?? result.outcome) == .observed }
+        let candidates = facts.indices.filter { index in
+            let fact = facts[index]
+            guard fact.kind != .estimate, fact.kind != .comparison else { return false }
+            if quantities(in:fact.value).isEmpty &&
+                (result.required.contains(fact.value) || ![.observed,.verified].contains(fact.verification ?? result.outcome)) {
+                return false
+            }
+            if fact.kind == .input && rows.contains(where:{
+                $0.source.hasPrefix(fact.source + " ") &&
+                    IntentGate.containsWord(fact.value,in:$0.value) &&
+                    quantities(in:fact.value).isSubset(of:quantities(in:$0.value))
+            }) { return false }
+            return true
+        }
+        let measured = candidates.filter { !quantities(in:facts[$0].value).isEmpty }
+        let claims = measured.isEmpty ? candidates : measured
+        guard claims.count > 1 || result.receipt == .time || result.receipt == .travel ||
+                facts.contains(where:{ $0.route != nil || $0.kind == .comparison }) else { return [] }
+        return Set(claims.map { $0 + 1 })
+    }
+
+    private static func prompt(for result: PhoneResult) -> String {
+        var prompt = instructions
+        if result.facts.contains(where:{ $0.kind == .comparison || $0.kind == .estimate }) {
+            prompt += fareInstructions
+        }
+        let claims = linkedClaims(result)
+        if !claims.isEmpty {
+            prompt += """
+
+            Keep related measurements intact. For facts \(claims.sorted()), use [[N]] on a separate
+            line for each needed fact, replacing N with its index. Cite each used index. The phone
+            fills in the full subject, route, value and units, including any required phrase in that fact.
+            Never write the subjects, endpoints, values or units separately. A short introduction on
+            its own line is optional. Add remaining required warnings exactly once.
+            """
+        }
+        return prompt
+    }
+
     // This call has no path back to planning or dispatch. An unavailable or
     // rejected reply always leaves the local result intact, including on cancel.
     static func compose(question: String, result: PhoneResult, historical: Bool = false,
@@ -183,7 +238,7 @@ enum FinalResponse {
               let data = try? JSONEncoder().encode(Input(question:question,historical:historical,result:result,
                                                       context:context.isEmpty ? nil : Array(context.suffix(2)))),
               data.count <= 24_000 else { return nil }
-        let prompt = instructions + (result.facts.contains { $0.kind != nil } ? fareInstructions : "")
+        let prompt = prompt(for:result)
         do {
             let response = try await withThrowingTaskGroup(of:Data.self) { group in
                 group.addTask {
@@ -212,15 +267,8 @@ enum FinalResponse {
               reply.citations.allSatisfy({ $0 > 0 && $0 <= result.facts.count }) else { return nil }
         let draft = reply.answer.trimmingCharacters(in:.whitespacesAndNewlines)
         let facts = reply.citations.map { result.facts[$0-1] }
-        let answer: String
-        if result.facts.contains(where:{ $0.kind != nil }) {
-            guard let expanded = renderFares(draft, citations:reply.citations, result:result,
-                                             historical:historical, now:now) else { return nil }
-            answer = expanded
-        } else {
-            guard !draft.contains("[["), !draft.contains("]]") else { return nil }
-            answer = draft
-        }
+        guard let answer = render(draft,citations:reply.citations,result:result,historical:historical,now:now),
+              !answer.contains("[["), !answer.contains("]]") else { return nil }
         guard (1...1200).contains(answer.count),
               !answer.unicodeScalars.contains(where: { $0.properties.isBidiControl ||
                   ($0 != "\n" && CharacterSet.controlCharacters.contains($0)) }),
@@ -228,15 +276,16 @@ enum FinalResponse {
               result.required.allSatisfy({ answer.contains($0) }) else { return nil }
 
         // An uncited row, prior chat or the user's request cannot supply values.
-        let evidence = facts.flatMap { [$0.source,$0.subject,$0.value,$0.route?.pickup,$0.route?.dropoff] }
+        let evidence = facts.flatMap { [$0.source,$0.subject,$0.value,$0.route?.pickup,$0.route?.dropoff,$0.qualification] }
             .compactMap { $0 }.joined(separator:"\n")
         guard quantities(in:answer).isSubset(of:quantities(in:evidence)) else { return nil }
         return answer
     }
 
-    private static func renderFares(_ draft: String, citations: [Int], result: PhoneResult,
-                                    historical: Bool, now: Date) -> String? {
+    private static func render(_ draft: String, citations: [Int], result: PhoneResult,
+                               historical: Bool, now: Date) -> String? {
         let facts = result.facts
+        let linked = linkedClaims(result)
         let estimates = facts.filter { $0.kind == .estimate }
         let verified = estimates.filter { $0.verification == .verified }
         if !historical {
@@ -246,11 +295,26 @@ enum FinalResponse {
             }
         }
 
-        let slots = draft.matches(of:#/\[\[([1-9][0-9]?)\]\]/#)
+        let slots = draft.matches(of:#/\[\[([1-9][0-9]{0,2})\]\]/#)
         if slots.isEmpty {
+            if estimates.isEmpty && !facts.contains(where:{ $0.kind == .comparison }) {
+                if linked.isEmpty { return draft }
+                // A single explicitly named measurement may be quoted verbatim.
+                // Other subjects cannot borrow its value by omitting citations.
+                let cited = linked.intersection(citations)
+                guard cited.count == 1, let id = cited.first, let subject = facts[id-1].subject,
+                      facts[id-1].route == nil, facts[id-1].qualification == nil,
+                      IntentGate.containsWord(subject,in:draft), draft.contains(facts[id-1].value),
+                      quantities(in:draft) == quantities(in:facts[id-1].value),
+                      linked.subtracting(cited).allSatisfy({ other in
+                          let name = facts[other-1].subject ?? facts[other-1].source
+                          return !IntentGate.containsWord(name,in:draft)
+                      }) else { return nil }
+                return draft
+            }
             // A single named, route-less quote also has an unambiguous
             // association when only its own service and amount appear.
-            guard verified.count == 1, let quote = verified.first, quote.route == nil,
+            guard linked.isEmpty, verified.count == 1, let quote = verified.first, quote.route == nil,
                   citations.contains(where:{ facts[$0-1] == quote }),
                   draft.contains(quote.source), quantities(in:draft) == [quote.value],
                   estimates.filter({ $0 != quote }).allSatisfy({
@@ -277,7 +341,17 @@ enum FinalResponse {
             case .estimate:
                 guard let provider = fact.provider, fact.verification == .verified else { return nil }
                 rendered += provider.fareTitle + " at " + fact.value
-            case nil: return nil
+            case .input, nil:
+                guard estimates.isEmpty || linked.contains(id) else { return nil }
+                let subject = fact.subject ?? fact.source
+                var parts = [String]()
+                if fact.source != subject && !IntentGate.containsWord(fact.source,in:fact.value) {
+                    parts.append(fact.source)
+                }
+                if !IntentGate.containsWord(subject,in:fact.value) { parts.append(subject) }
+                parts.append(fact.value)
+                if let qualification = fact.qualification, !qualification.isEmpty { parts.append(qualification) }
+                rendered += parts.joined(separator:" · ")
             }
             cursor = slot.range.upperBound
         }
@@ -287,7 +361,23 @@ enum FinalResponse {
         // Each route and comparison is rendered directly from the phone.
         guard !freeText.contains("[["), !freeText.contains("]]"),
               freeText.rangeOfCharacter(from:CharacterSet(charactersIn:"$£€¥")) == nil else { return nil }
-        for (index,fact) in facts.enumerated() where fact.kind != nil {
+        if !linked.isEmpty {
+            guard linked.intersection(citations).isSubset(of:used),
+                  quantities(in:freeText).isEmpty else { return nil }
+            // Reject surrounding prose that would attach a different name
+            // or unit to a reference, including an uncited measurement.
+            for id in linked {
+                let fact = facts[id-1]
+                let terms = [fact.source,fact.subject,fact.route?.pickup,fact.route?.dropoff].compactMap { $0 }
+                let labels = fact.value.components(separatedBy:" · ")
+                for term in terms + labels where !term.isEmpty {
+                    if IntentGate.containsWord(term,in:freeText) { return nil }
+                }
+            }
+            let lines = Set(draft.split(separator:"\n").map { $0.trimmingCharacters(in:.whitespaces) })
+            for id in linked.intersection(used) where !lines.contains("[[\(id)]]") { return nil }
+        }
+        for (index,fact) in facts.enumerated() where fact.kind == .estimate || fact.kind == .comparison {
             if fact.kind == .comparison && !used.contains(index+1) { return nil }
             for term in [fact.provider?.rawValue,fact.provider?.fareTitle,fact.route?.pickup,fact.route?.dropoff].compactMap({ $0 }) {
                 if IntentGate.containsWord(term,in:freeText) { return nil }

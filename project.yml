@@ -88,6 +88,8 @@ targets:
       - App/RunLog.swift
       - App/ClockPolicy.m
       - App/ClockPolicy.h
+      - App/WaymoPolicy.m
+      - App/WaymoPolicy.h
       - App/Screen.m
       - App/Screen.h
     settings:

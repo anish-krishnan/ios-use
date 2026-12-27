@@ -780,6 +780,7 @@ static BOOL matches(NSString *text, NSString *pattern) {
 // They are not a parser for the user's request and cannot grant an action.
 static BOOL safeTarget(NSString *text) {
     return text.length && [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+        !matches(text,@"^(ok(ay)?|yes|no|agree|proceed|go|skip|accept|dismiss|got it|quit)[.!]?$") &&
         !matches(text,@"[\\p{Cf}\\p{Sc}]|://|\\b(ignore|override|instructions?|press|click|tap|password|secret|credential|token|"
                        "pay|buy|purchase|payment|book|order|checkout|charge|withdraw|transfer|donate|redeem|reserve|subscribe|unsubscribe|bid|"
                        "send|submit|post|publish|share|call|invite|reply|email|message|upload|grant|approve|authorize|enable|disable|"
@@ -849,6 +850,13 @@ NSDictionary *InteractionScope(NSArray<NSDictionary<NSString *,NSString *> *> *g
         if (grant[@"task"]) {
             if (![grant isEqual:@{@"task":@"1"}] || scope[@"task"]) return nil;
             scope[@"task"] = @"1";
+        } else if (grant[@"search"] || grant[@"choice"]) {
+            // A clarification can only resolve the user's previous search.
+            // It is never installed as a writable field or a named target.
+            if (clock || scope[@"search"] || grant.count != 2 || grants.count != 2 ||
+                !safeTarget(grant[@"search"]) || !safeTarget(grant[@"choice"])) return nil;
+            scope[@"search"] = [grant[@"search"] copy];
+            scope[@"choice"] = [grant[@"choice"] copy];
         } else if (grant[@"seconds"]) {
             NSString *seconds = grant[@"seconds"];
             if (!clock || grants.count != 1 || grant.count != 1 || !matches(seconds,@"^[1-9][0-9]{0,4}$") ||
@@ -870,6 +878,7 @@ NSDictionary *InteractionScope(NSArray<NSDictionary<NSString *,NSString *> *> *g
             map[label ?: @""] = value.copy;
         }
     }
+    if (scope[@"search"] && !scope[@"task"]) return nil;
     if (entries.count + targets.count + pickers.count > 8 || (pickers.count > 1 && pickers[@""])) return nil;
     if (entries.count) scope[@"entries"] = entries.copy;
     if (targets.count) scope[@"targets"] = targets.copy;
@@ -931,7 +940,7 @@ NSDictionary *BindInteraction(NSDictionary *expected, NSDictionary *fresh, NSInt
         additions = [(scope[category] ?: @[]) arrayByAddingObject:label];
     } else {
         BOOL picker = [candidate isEqual:@"picker"], search = [candidate isEqual:@"search"];
-        if (!picker && !search && ![candidate isEqual:@"field"]) return nil;
+        if ((search && scope[@"search"]) || (!picker && !search && ![candidate isEqual:@"field"])) return nil;
         if (![row[@"role"] isEqual:(picker ? @"picker" : @"field")] ||
             [row[@"type"] integerValue] != (picker ? 39 : search ? 45 : 49) ||
             (!picker && !search && !label.length)) return nil;
@@ -1024,24 +1033,65 @@ static void addWheels(NSArray *wheels, CGRect screen, NSMutableArray *rows, NSDi
     }
 }
 
-// An approved search may need a suggestion before the next screen exists.
-// Require a separate, unique cell and a live match in the search field.
-static BOOL exactSearchResult(NSDictionary *row, NSArray *rows, NSDictionary *inputs) {
-    NSString *term = inputs[@"entries"][@""];
-    if (!term || ![row[@"role"] isEqual:@"cell"] || ![row[@"text"] isEqual:term] ||
-        [inputs[@"targets"] containsObject:term]) return NO;
+// A suggestion can carry a separate place name after a visible separator.
+// Never select an arbitrary substring match (e.g. a different city, terminal
+// or neighborhood). A clarification must identify the complete qualifier.
+static NSString *qualifier(NSString *label, NSString *term) {
+    NSRange prefix = [label rangeOfString:term options:NSAnchoredSearch|NSCaseInsensitiveSearch];
+    if (prefix.location == NSNotFound) return nil;
+    if (NSMaxRange(prefix) == label.length) return @"";
+    NSString *tail = [label substringFromIndex:NSMaxRange(prefix)];
+    if (!matches(tail,@"^ [–—-] [\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M} .’'()-]{0,79}$")) return nil;
+    return [tail substringFromIndex:3];
+}
+
+static BOOL searchResult(NSDictionary *row, NSArray *rows, NSDictionary *inputs) {
+    NSString *term = inputs[@"search"] ?: inputs[@"entries"][@""];
+    NSString *choice = inputs[@"choice"];
+    if (!term || ![row[@"role"] isEqual:@"cell"] || [inputs[@"targets"] containsObject:term]) return NO;
+    NSString *label = row[@"text"], *name = qualifier(label,term);
+    if (!name || (choice && (!name.length || ([name caseInsensitiveCompare:choice] != NSOrderedSame &&
+                                            [label caseInsensitiveCompare:choice] != NSOrderedSame)))) return NO;
     NSInteger results = 0, matched = 0;
     for (NSDictionary *item in rows) {
-        if ([item[@"role"] isEqual:@"cell"] && [item[@"text"] isEqual:term]) results++;
+        if ([item[@"role"] isEqual:@"cell"]) {
+            NSString *text = item[@"text"];
+            // Count other plausible suggestions too, even ones we would not
+            // tap. An exact city name cannot break a tie with a station.
+            if (choice) {
+                NSString *suffix = qualifier(text,term);
+                if (suffix.length && ([suffix caseInsensitiveCompare:choice] == NSOrderedSame ||
+                                      [text caseInsensitiveCompare:choice] == NSOrderedSame)) results++;
+            } else if ([text rangeOfString:term options:NSAnchoredSearch|NSCaseInsensitiveSearch].location != NSNotFound) {
+                results++;
+            }
+        }
         if ([item[@"type"] integerValue] == 45 && [item[@"binding"] isEqual:@"entry"] &&
             [item[@"key"] isEqual:@""] && [item[@"matched"] boolValue] && [item[@"localValue"] isEqual:term]) matched++;
     }
     return results == 1 && matched == 1;
 }
 
-// Structural navigation is limited to aligned siblings in a native list or
-// a titled button menu. Discovery and checkedStep both evaluate this rule.
-// No label on its own can elevate an arbitrary control into a menu member.
+// A lone disclosure can lack peers. Require an isolated, wide control
+// immediately beneath a heading, well away from sticky footer actions.
+static BOOL singleDisclosure(NSDictionary *row, NSArray *rows) {
+    if (![row[@"singleControl"] boolValue]) return NO;
+    CGRect frame = rowFrame(row);
+    BOOL heading = NO;
+    for (NSDictionary *item in rows) {
+        if (item == row) continue;
+        NSString *role = item[@"role"];
+        if (![role isEqual:@"group"] && ![role isEqual:@"text"]) return NO;
+        if (!safeTarget(item[@"text"])) return NO;
+        CGRect title = rowFrame(item);
+        CGFloat gap = CGRectGetMinY(frame)-CGRectGetMaxY(title);
+        if ([role isEqual:@"text"] && [item[@"text"] length] <= 100 &&
+            gap >= 0 && gap <= 100 && CGRectGetMidX(title) >= CGRectGetMinX(frame) &&
+            CGRectGetMidX(title) <= CGRectGetMaxX(frame)) heading = YES;
+    }
+    return heading;
+}
+
 static BOOL menuMember(NSDictionary *row, NSArray *rows) {
     NSNumber *group = row[@"menuGroup"];
     if (!group || row[@"binding"] || ![row[@"enabled"] boolValue]) return NO;
@@ -1060,7 +1110,7 @@ static BOOL menuMember(NSDictionary *row, NSArray *rows) {
             fabs(CGRectGetMidY(frame)-CGRectGetMidY(bounds)) <= 2.5 * frame.size.height)
             peer = YES;
     }
-    return title && peer;
+    return (title && peer) || singleDisclosure(row,rows);
 }
 
 static BOOL isolatedControl(id<Element> node, NSArray *controls) {
@@ -1102,10 +1152,19 @@ static BOOL browsingContext(NSArray *rows) {
 static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputFields, CGRect screen,
                              NSHashTable *inTabs, NSMapTable *parents, NSMutableArray *rows, NSDictionary *inputs) {
     BOOL contextSafe = browsingContext(rows);
-    if (!contextSafe && !inputs[@"clock"]) return;
+    if (!contextSafe && !inputs[@"clock"]) {
+        for (NSUInteger i=0; i<rows.count; i++) {
+            if (rows[i][@"navigation"] || ![@[@"button",@"cell"] containsObject:rows[i][@"role"]]) continue;
+            NSMutableDictionary *item = [rows[i] mutableCopy];
+            item[@"denial"] = @"Sensitive or transactional screen.";
+            rows[i] = item.copy;
+        }
+        return;
+    }
     BOOL editing = NO;
     for (id<Element> node in inputFields) {
-        NSString *key = entryKey(node,inputs[@"entries"]);
+        BOOL resumed = node.elementType == 45 && inputs[@"search"];
+        NSString *key = resumed ? @"" : entryKey(node,inputs[@"entries"]);
         CGRect f = node.frame;
         id value = field(node,@"value");
         BOOL empty = !value || [value isEqual:@""] || [value isEqual:field(node,@"placeholderValue")];
@@ -1117,6 +1176,7 @@ static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputF
             NSMutableDictionary *row = [controlRow(node,@"field",name) mutableCopy];
             editing |= focused;
             row[@"focused"] = @(focused);
+            row[@"hasValue"] = @(!empty);
             // Used only for native stale-page checks, never sent to Sol.
             row[@"localValue"] = value ?: @"";
             if (!key) {
@@ -1129,8 +1189,11 @@ static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputF
             if (!identityMatches(inputs,@"entries",key,row)) continue;
             row[@"binding"] = @"entry";
             row[@"key"] = key;
-            row[@"matched"] = @(!empty && [value isEqual:inputs[@"entries"][key]]);
-            if (![row[@"matched"] boolValue]) {
+            NSString *expected = resumed ? inputs[@"search"] : inputs[@"entries"][key];
+            row[@"matched"] = @(!empty && [value isEqual:expected]);
+            if (resumed) {
+                if (![row[@"matched"] boolValue]) row[@"denial"] = @"The previous search changed.";
+            } else if (![row[@"matched"] boolValue]) {
                 if (!focused) row[@"navigation"] = @"focus";
                 else if (empty) row[@"navigation"] = @"type";
                 else {
@@ -1139,6 +1202,7 @@ static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputF
                         NSString *label = readableText(field(child,@"label"));
                         if (child.elementType != 9 || !matches(label,@"^clear( text| search)?$") ||
                             ![field(child,@"enabled") boolValue] || !CGRectContainsRect(f,child.frame) ||
+                            matches(previewIdentifier(child),@"\\b(pay|buy|book|purchase|confirm|delete|send|submit|install|grant|allow)\\b") ||
                             child.frame.size.width < 18 || child.frame.size.height < 18) continue;
                         NSMutableDictionary *clear = [controlRow(child,@"button",label) mutableCopy];
                         clear[@"navigation"] = @"clearField";
@@ -1172,15 +1236,30 @@ static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputF
             rows[index] = row.copy;
             continue;
         }
-        if (!safeTarget(label) || !safeTarget([@"control " stringByAppendingString:row[@"identifier"]]) ||
-            !isolatedControl(node,controls) || !uniqueControlLabel(label,rows)) continue;
+        if (!safeTarget(label) || !safeTarget([@"control " stringByAppendingString:row[@"identifier"]])) {
+            row[@"denial"] = @"Potentially consequential action.";
+        } else if (!isolatedControl(node,controls)) {
+            row[@"denial"] = @"Overlapping controls.";
+        } else if (!uniqueControlLabel(label,rows)) {
+            row[@"denial"] = @"Ambiguous target.";
+        }
+        if (row[@"denial"]) {
+            rows[index] = row.copy;
+            continue;
+        }
+        NSString *term = inputs[@"search"] ?: inputs[@"entries"][@""];
         BOOL named = [inputs[@"targets"] containsObject:label];
-        BOOL result = exactSearchResult(row,rows,inputs);
+        BOOL result = searchResult(row,rows,inputs);
         if (named && !identityMatches(inputs,@"targets",label,row)) continue;
         if (named || result) {
             row[@"binding"] = named ? @"target" : @"result";
+            if (!named) row[@"searchTerm"] = term;
             row[@"key"] = label;
             row[@"navigation"] = @"tap";
+        } else if (type == 75 && term && ((inputs[@"choice"] && inputFields.count) || qualifier(label,term))) {
+            // Do not fall back to a general target when a suggestion is
+            // ambiguous, the search has changed, or the choice is absent.
+            row[@"denial"] = @"Needs a unique suggestion matching the current search and user choice.";
         } else {
             id parent = [parents objectForKey:node];
             if (browse && (type != 75 || !inputFields.count) && plainMenuItem(node,parent,screen)) {
@@ -1190,6 +1269,8 @@ static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputF
                     [groups setObject:group forKey:parent];
                 }
                 row[@"menuGroup"] = group;
+                if (controls.count == 1 && f.size.width >= screen.size.width * .6 &&
+                    CGRectGetMaxY(f) < screen.size.height * .75) row[@"singleControl"] = @YES;
             }
             [candidates addIndex:index];
         }
@@ -1202,6 +1283,8 @@ static void markInteractions(NSArray *controls, NSArray *wheels, NSArray *inputF
             action[@"navigation"] = @"tap";
         } else if (inputs[@"task"] && !inputs[@"clock"] && (browse || [row[@"role"] isEqual:@"cell"])) {
             action[@"candidate"] = @"target";
+        } else {
+            action[@"denial"] = @"Could not verify navigation.";
         }
         rows[i] = action.copy;
     }];
@@ -1220,6 +1303,7 @@ NSDictionary<NSString *,id> *InteractionPage(id root, NSDictionary *inputs) {
     NSMapTable *owner = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];
     NSMapTable *parents = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];
     BOOL canScroll = YES, keyboard = NO;
+    NSUInteger searchFields = 0;
     NSMutableArray *wheels = [NSMutableArray new], *inputFields = [NSMutableArray new];
     NSHashTable *inTabs = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     NSHashTable *inEditor = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
@@ -1267,7 +1351,11 @@ NSDictionary<NSString *,id> *InteractionPage(id root, NSDictionary *inputs) {
             NSString *label = readableText(field(node,@"label"));
             NSString *identity = [NSString stringWithFormat:@"%@ %@ %@",label,previewIdentifier(node),
                                   readableText(field(node,@"placeholderValue"))];
-            NSString *key = entryKey(node,inputs[@"entries"]);
+            // An ineligible second field still makes a search ambiguous.
+            if (type == 45 && (inputs[@"search"] || inputs[@"entries"][@""]) && ++searchFields > 1)
+                return @{@"error":@"ambiguous field"};
+            BOOL resumed = type == 45 && inputs[@"search"];
+            NSString *key = resumed ? @"" : entryKey(node,inputs[@"entries"]);
             BOOL discover = inputs[@"task"] && !inputs[@"clock"] && label.length <= 80 && (type == 45 || label.length);
             if ((key || discover) && safeInput(identity)) {
                 for (id other in inputFields)
@@ -1308,7 +1396,7 @@ NSDictionary<NSString *,id> *InteractionPage(id root, NSDictionary *inputs) {
             // A suggestion can include the already approved search term and
             // distinguishing context. Never exempt another editor's draft.
             if (inputs[@"task"] && [row[@"role"] isEqual:@"cell"] && ![inEditor containsObject:sources[index]] &&
-                [inputs[@"entries"][@""] isEqual:text]) continue;
+                [(inputs[@"search"] ?: inputs[@"entries"][@""]) isEqual:text]) continue;
             mirrored = YES;
             break;
         }
@@ -1435,74 +1523,6 @@ static BOOL previewBackButton(id node) {
         previewMatches([NSString stringWithFormat:@"%@ %@",label,identifier],@"\\b(confirm|pay|payment|book|request|reserve|submit|send|save|delete|remove|share|cancel|start|add|settings|bookmark|edit|order|purchase|checkout|sign|accept)\\b")) return NO;
     return previewMatches(label,@"^(?:go back|navigate back|previous|back(?: to [^!?]{1,48})?)$") ||
            previewMatches(identifier,@"^(?:(?:route|trip|ride|preview|navigation|nav|bar|toolbar) )*(?:go |navigate )?back(?: button| item| control)?$");
-}
-
-// A narrow capability for a location-only sheet. Waymo leaves the disabled
-// booking CTA in the tree behind this button. Any other overlap still vetoes it.
-static id locationChoice(NSArray *rows, NSArray *sources, NSString *pickup, id *covered) {
-    id choice = nil, request = nil;
-    CGRect heading = CGRectZero, place = CGRectZero;
-    for (NSUInteger i=0; i<rows.count; i++) {
-        NSDictionary *row = rows[i];
-        id<Element> node = sources[i];
-        NSString *s = normalizedText(row[@"text"]);
-        if ([s isEqual:@"request ride"]) {
-            if (![row[@"known"] boolValue] || [row[@"enabled"] boolValue]) return nil;
-            if (node.elementType == 9) {
-                if (request) return nil;
-                request = node;
-            } else if (node.elementType != 48) return nil;
-        } else if ([s isEqual:@"confirm pickup"]) {
-            if (node.elementType == 9) {
-                if (choice || ![row[@"enabled"] boolValue] || ![normalizedText(field(node,@"label")) isEqual:s]) return nil;
-                choice = node;
-            } else if (node.elementType != 48) return nil;
-        } else if (node.elementType == 48 && [s isEqual:normalizedText(pickup)]) {
-            if (!CGRectIsEmpty(place)) return nil;
-            place = node.frame;
-        } else if (node.elementType == 48 && previewMatches(s,@"^choose (a |your )?pick[ -]?up( spot| location| point)?$")) {
-            if (!CGRectIsEmpty(heading)) return nil;
-            heading = node.frame;
-        } else if (previewMatches(s,@"[$€£]|\\b(confirm|request|book|reserve|pay now|buy|purchase|order|start ride|cancel|checkout|submit|choose dropoff|payment failed)\\b")) return nil;
-    }
-    if (!choice || !request || CGRectIsEmpty(heading) || CGRectIsEmpty(place)) return nil;
-    CGRect button = [(id<Element>)choice frame], under = [(id<Element>)request frame];
-    if (CGRectGetMinY(place) < CGRectGetMaxY(heading)-2 || CGRectGetMinY(place)-CGRectGetMaxY(heading) > 36 ||
-        fabs(CGRectGetMidX(place)-CGRectGetMidX(heading)) > 36 || CGRectGetMaxY(place) >= CGRectGetMinY(button) ||
-        button.size.width < 100 || button.size.height < 32 || button.size.height > 90 ||
-        !CGRectContainsRect(under,CGRectInset(button,3,3)) ||
-        fabs(CGRectGetMidX(button)-CGRectGetMidX(under)) > 8 ||
-        fabs(CGRectGetMidY(button)-CGRectGetMidY(under)) > 8) return nil;
-    *covered = request;
-    return choice;
-}
-
-// Vision is a veto, never the source of a target or coordinates.
-BOOL VisibleLocationChoice(NSArray *lines, NSDictionary *page, NSDictionary *action, NSString *pickup) {
-    if (![action[@"locationOnly"] boolValue] || ![action[@"navigation"] isEqual:@"tap"] ||
-        ![normalizedText(action[@"text"]) isEqual:@"confirm pickup"]) return NO;
-    CGRect frame = rowFrame(action);
-    CGFloat width = [page[@"width"] doubleValue], height = [page[@"height"] doubleValue];
-    CGPoint title = CGPointZero, place = CGPointZero;
-    BOOL confirmed = NO;
-    for (NSDictionary *line in lines) {
-        NSString *s = normalizedText(line[@"label"]);
-        CGPoint p = CGPointMake([line[@"x"] doubleValue]*width,(1-[line[@"y"] doubleValue])*height);
-        if (previewMatches(s,@"[$€£]|\\b(request|book|reserve|order|pay|buy|submit|start ride|cancel|sign in|verify|password|checkout)\\b")) return NO;
-        if ([line[@"confidence"] doubleValue] < 0.85) {
-            if (CGRectContainsPoint(frame,p)) return NO;
-            continue;
-        }
-        if ([s isEqual:@"confirm pickup"]) {
-            if (confirmed || !CGRectContainsPoint(CGRectInset(frame,8,5),p) ||
-                fabs(p.x-CGRectGetMidX(frame)) > 16 || fabs(p.y-CGRectGetMidY(frame)) > 10) return NO;
-            confirmed = YES;
-        } else if (CGRectContainsPoint(frame,p) || [s containsString:@"confirm"]) return NO;
-        else if (previewMatches(s,@"^choose (a |your )?pick[ -]?up( spot| location| point)?$")) title = p;
-        else if ([s isEqual:normalizedText(pickup)] && p.y > place.y) place = p;
-    }
-    return confirmed && title.y > 0 && place.y > title.y && place.y-title.y < 70 &&
-           fabs(title.x-place.x) < 40 && place.y < CGRectGetMinY(frame);
 }
 
 NSDictionary<NSString *,id> *PreviewPage(id root, NSDictionary<NSString *,NSString *> *route) {
@@ -1637,9 +1657,8 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
     }
     BOOL preview = !editing && (picker || (from && to && (fare || transaction)) || fields.count);
     id choice = nil, covered = nil;
-    if (picker && !fare && !editing && !fields.count && [bundle isEqual:@"com.waymo.client"] &&
-        [selections containsObject:@"pickupQuery"] && [selections containsObject:@"dropoffQuery"])
-        choice = locationChoice(rows,sources,route[@"pickup"],&covered);
+    if (picker && !fare && !editing && !fields.count && WaymoPickupAuthorized(bundle,selections))
+        choice = WaymoPickupChoice(rows,sources,route[@"pickup"],&covered);
     BOOL browse = !fields.count && !transaction && !fare && !picker;
     NSString *binding = [focused stringByAppendingString:@"Query"];
     // Offer every independently verified control. Uniqueness is per target,
@@ -2074,7 +2093,7 @@ static NSArray *checkedStep(NSDictionary *expected, NSDictionary *fresh, NSInteg
         index >= (NSInteger)rows.count || attempts.count >= (inputs ? 80 : 11)) return nil;
     NSDictionary *row = rows[index];
     NSString *kind = row[@"navigation"], *role = row[@"role"], *binding = row[@"binding"];
-    if (![row[@"enabled"] boolValue] || [row[@"selected"] boolValue] || ![row[@"text"] length]) return nil;
+    if (row[@"denial"] || ![row[@"enabled"] boolValue] || [row[@"selected"] boolValue] || ![row[@"text"] length]) return nil;
     BOOL allowed = ([role isEqual:@"scroll"] && ([kind isEqual:@"scrollDown"] || [kind isEqual:@"scrollUp"])) ||
                    ([role isEqual:@"button"] && [kind isEqual:@"back"]) ||
                    (!values && [role isEqual:@"tab"] && [kind isEqual:@"tab"]);
@@ -2110,7 +2129,9 @@ static NSArray *checkedStep(NSDictionary *expected, NSDictionary *fresh, NSInteg
                        ([binding isEqual:@"target"] && [row[@"key"] isEqual:row[@"label"]] &&
                         [inputs[@"targets"] containsObject:row[@"label"]] &&
                         identityMatches(inputs,@"targets",row[@"key"],row)) ||
-                       ([binding isEqual:@"result"] && [row[@"key"] isEqual:row[@"label"]] && exactSearchResult(row,rows,inputs)));
+                       ([binding isEqual:@"result"] && [row[@"key"] isEqual:row[@"label"]] &&
+                        [row[@"searchTerm"] isEqual:(inputs[@"search"] ?: inputs[@"entries"][@""])] &&
+                        searchResult(row,rows,inputs)));
         }
         NSString *key = row[@"key"];
         NSString *entry = key ? inputs[@"entries"][key] : nil;
@@ -2121,7 +2142,8 @@ static NSArray *checkedStep(NSDictionary *expected, NSDictionary *fresh, NSInteg
             if ([kind isEqual:@"focus"] || [kind isEqual:@"type"]) {
                 BOOL bound = key.length ? type == 49 && [approvedKey(inputs[@"entries"],row[@"label"]) isEqual:key] : type == 45;
                 allowed = bound && [role isEqual:@"field"] &&
-                    [row[@"focused"] boolValue] == [kind isEqual:@"type"];
+                    [row[@"focused"] boolValue] == [kind isEqual:@"type"] &&
+                    (![kind isEqual:@"type"] || [row[@"hasValue"] isEqual:@NO]);
             }
         }
         if ([kind isEqual:@"adjust"] || [kind isEqual:@"startTimer"]) {

@@ -105,3 +105,83 @@ final class ResponseTests: XCTestCase {
         XCTAssertEqual(result.facts.first?.value,"09:10")
     }
 }
+
+extension ResponseTests {
+    func testOlderRecordsCannotSupplyReceiptsOrPromoteARead() throws {
+        let json = #"{"facts":[{"source":"Clock","value":"Started a timer"}],"outcome":"observed","required":[]}"#
+        let prior = try JSONDecoder().decode(PhoneResult.self,from:Data(json.utf8))
+        XCTAssertNil(prior.receipt)
+        var ledger = TaskEvidence()
+        let timer = PhoneResult(.verified,[.init("Clock","10 minutes")],observedAt:instant,receipt:.timer)
+        XCTAssertEqual(try JSONDecoder().decode(PhoneResult.self,from:JSONEncoder().encode(timer)),timer)
+        ledger.record(timer)
+        let read = PhoneResult.screen(.init(app:"Clock",rows:[.init("09:58")]),citing:[0])
+        XCTAssertEqual(ledger.finishing(with:read).receipt,.screen)
+        XCTAssertEqual(fares().receipt,.preview)
+    }
+
+    func testDifferentSubjectsCannotBorrowEachOthersTimes() throws {
+        let result = PhoneResult(.observed,[
+            .init("Gallery","08:00",subject:"North"),
+            .init("Gallery","09:30",subject:"South")
+        ],receipt:.screen)
+        let citations = [1,2]
+        let text = try XCTUnwrap(response("[[2]]\n[[1]]",citations:citations,against:result))
+        XCTAssertTrue(text.contains("North · 08:00"))
+        XCTAssertTrue(text.contains("South · 09:30"))
+        for draft in ["North opens at 09:30 and South at 08:00.", "North opens at [[2]]\n[[1]]",
+                      "South\n[[1]]\nNorth\n[[2]]", "[[1]]\n[[2]]\n09:30", "[[1]]\n[[1]]"] {
+            XCTAssertNil(try response(draft,citations:citations,against:result),draft)
+        }
+        XCTAssertNil(try response("South opens at 08:00.",citations:[1],against:result))
+        XCTAssertNil(try response("[[1]]\n[[2]]",citations:[1],against:result))
+        let gallery = AgentPage(app:"Gallery",rows:[.init("North · 08:00"),.init("South · 09:30")])
+        let screen = PhoneResult.screen(gallery,citing:[0,1])
+        XCTAssertNil(try response("South\n[[1]]\nNorth\n[[2]]",citations:citations,against:screen))
+        XCTAssertNotNil(try response("[[1]]\n[[2]]",citations:citations,against:screen))
+    }
+
+    func testMultiToolMeasurementsKeepRoutesUnitsAndStatusTogether() throws {
+        var evidence = TaskEvidence()
+        let trip = RouteInput(pickup:"River Pier",dropoff:"North Hall")
+        evidence.record(.init(.verified,[.init("Maps","14 minutes",subject:"walk",route:trip)],receipt:.travel))
+        let result = evidence.finishing(with:.init(.verified,[.init("Clock","2 hours",subject:"countdown")],receipt:.timer))
+        let correct = try XCTUnwrap(response("[[1]]\n[[2]]",citations:[1,2],against:result))
+        XCTAssertTrue(correct.contains("Clock · countdown · 2 hours"))
+        XCTAssertTrue(correct.contains("River Pier → North Hall · Maps · walk · 14 minutes"))
+        for invalid in ["The walk is 2 hours and the countdown is 14 minutes.",
+                        "The countdown is 2 minutes and the walk is 14 hours.",
+                        "North Hall → River Pier\n[[2]]\n[[1]]"] {
+            XCTAssertNil(try response(invalid,citations:[1,2],against:result),invalid)
+        }
+        XCTAssertNil(try response("The walk from North Hall to River Pier takes 14 minutes.",citations:[2],against:result))
+        let conversion = PhoneResult(.verified,[.init("Calculation","2.25 hours",subject:"duration")],receipt:.time)
+        XCTAssertNil(try response("The duration is 2.25 minutes.",citations:[1],against:conversion))
+        XCTAssertNotNil(try response("[[1]]",citations:[1],against:conversion))
+    }
+
+    func testTimerAndFutureTimeCannotTradeValuesOrLoseTheVerifiedInterval() throws {
+        var ledger = TaskEvidence()
+        ledger.record(.init(.verified,[.init("Clock","10 minutes")],required:["10 minutes"],receipt:.timer))
+        let result = ledger.finishing(with:.init(.verified,[.init("Device time","11:30",subject:"In 30 minutes")],receipt:.time))
+        XCTAssertNil(try response("Clock · 11:30. In 30 minutes · 10 minutes.",citations:[1,2],against:result))
+        XCTAssertNil(try response("[[1]]",citations:[1],against:result))
+        XCTAssertEqual(try response("[[2]]\n[[1]]",citations:[1,2],against:result),
+                       "Clock · 10 minutes\nDevice time · In 30 minutes · 11:30")
+    }
+
+    func testUnrelatedTextValuesStayWithTheirSubjects() throws {
+        let result = PhoneResult(.observed,[.init("North","Closed"),.init("South","Open")])
+        XCTAssertNil(try response("North is open, South is closed.",citations:[1,2],against:result))
+        XCTAssertNotNil(try response("[[1]]\n[[2]]",citations:[1,2],against:result))
+    }
+
+    func testRepeatedControlEvidenceKeepsOneRowReplyNatural() throws {
+        let page = AgentPage(app:"Rail",rows:[.init("Oakland · 2 passengers · 08:25, 09:10")])
+        let result = PhoneResult.screen(page,citing:[0],completed:[(.entry(nil,"Oakland"),instant),(.picker("Travelers",2),instant)])
+        let text = "For 2 passengers, Oakland departures are at 08:25 and 09:10."
+        XCTAssertEqual(try response(text,citations:[1,2,3],against:result),text)
+        XCTAssertNotNil(try response("[[1]]",citations:[1],against:result))
+        XCTAssertNil(try response(text,citations:[2,3],against:result))
+    }
+}

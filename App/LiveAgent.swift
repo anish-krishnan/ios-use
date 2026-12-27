@@ -65,6 +65,7 @@ final class LiveAgent: ObservableObject {
     private var pendingQuestion:PendingQuestion?
     private var continued = false
     private var completedTools = [PhoneResult]()
+    private var sentValues = Set<String>()
 
     @Published private(set) var conversationID = UUID()
     @Published private(set) var history = [ChatSummary]()
@@ -230,8 +231,8 @@ final class LiveAgent: ObservableObject {
     // Keep the local answer available for offline engines, diagnostics, and
     // interruptions. Only explicitly recorded outcomes reach the final writer.
     private func report(_ message: String, code: String, outcome: PhoneResult.Outcome,
-                        source: String, required: [String] = []) {
-        phoneResult = PhoneResult(outcome,[.init(source,message)],required:required)
+                        source: String, required: [String] = [],receipt:PhoneResult.Receipt? = nil) {
+        phoneResult = PhoneResult(outcome,[.init(source,message)],required:required,receipt:receipt)
         progress(message,code:code)
     }
 
@@ -302,6 +303,7 @@ final class LiveAgent: ObservableObject {
             plan = try await SolPlan.interpret(request,using:SolRunner.shared,allowed:allowed,previous:context)
         }
         if case .task(let task) = plan { try await runTask(task) }
+        else if continued, let state = pending?.task { try await runTask(state,resuming:plan) }
         else { try await use(plan) }
     }
 
@@ -309,7 +311,7 @@ final class LiveAgent: ObservableObject {
         switch plan {
         case .explore(let scope): try await inspect(scope)
         case .tool(let tool): try await runTool(tool)
-        case .objective(let scope): try await pursue(scope,engine:SolRunner.shared)
+        case .objective(let scope): try await calculate(scope)
         case .history: try await recap()
         case .job(let job):
             if let trip = context.trip, !request.contains(trip.pickup), !request.contains(trip.dropoff) {
@@ -329,30 +331,51 @@ final class LiveAgent: ObservableObject {
 
     // Native shortcuts and screen exploration return the same checked result.
     // Only the original message can supply arguments on subsequent iterations.
-    private func runTask(_ initial:SolTask) async throws {
+    private func runTask(_ initial:SolTask,resuming:SolPlan? = nil) async throws {
         var task = initial
-        let deadline = ContinuousClock.now.advanced(by:.seconds(240))
-        var evidence = TaskEvidence()
-        var summaries = [String]()
+        var resume = resuming
         var allSources = [WebHit]()
-        for _ in 0..<7 {
+        var evidence = TaskEvidence()
+        completedTools = task.results
+        for previous in task.results { evidence.record(previous) }
+        var summaries = task.results.map { $0.facts.map(\.value).joined(separator:" · ") }
+        for _ in 0..<9 {
             try Task.checkCancellation()
-            guard !cleanupUnconfirmed, ContinuousClock.now < deadline else { throw LiveIssue("The task expired.") }
-            let step = try await SolPlan.interpret(task.goal,using:SolRunner.shared,allowed:allowed,task:task)
-            if case .finish = step {
-                guard let last = task.results.last else { throw IntentGate.unsupported }
-                phoneResult = evidence.finishing(with:last)
-                sources = allSources
-                progress(summaries.joined(separator:"\n"),code:"combined results")
-                return
+            guard !cleanupUnconfirmed, !task.expired else { throw LiveIssue("The task expired.") }
+            var step:SolPlan
+            if let held = resume {
+                step = held
+                resume = nil // The interrupted session already reserved this step.
+            } else {
+                step = try await task.next(using:SolRunner.shared,allowed:allowed)
+                if case .finish = step {
+                    guard let last = task.results.last else { throw IntentGate.unsupported }
+                    phoneResult = evidence.finishing(with:last)
+                    sources = allSources
+                    progress(summaries.joined(separator:"\n"),code:"combined results")
+                    return
+                }
+                if case .ask(let query) = step {
+                    throw Clarification(pending:PendingQuestion(goal:task.goal,question:query,task:task))
+                }
             }
-            if case .ask(let query) = step {
-                throw Clarification(pending:PendingQuestion(goal:request,question:query))
+            try Task.checkCancellation()
+            guard !task.expired else { throw LiveIssue("The task expired.") }
+            if case .explore(var screen) = step {
+                screen.context = task.results
+                step = .explore(screen)
             }
-            try task.reserve(step)
+            sentValues = []
             phoneResult = nil
             sources = []
-            try await use(step)
+            do { try await use(step) }
+            catch let interruption as Clarification {
+                var pending = interruption.pending
+                if let app = pending.app { task.consume(pending.consumed,in:app) }
+                pending.task = task
+                throw Clarification(pending:pending)
+            }
+            if case .explore(let screen) = step { task.consume(sentValues,in:screen.app) }
             guard let checked = phoneResult else { throw IntentGate.unsupported }
             task.accept(checked)
             allSources += sources
@@ -366,6 +389,31 @@ final class LiveAgent: ObservableObject {
             completedTools.append(checked)
         }
         throw LiveIssue("I reached the tool limit before verifying the full request.")
+    }
+
+    // Sol has already chosen this typed operation. Dispatch its dependencies
+    // locally instead of opening another model planning loop for arithmetic.
+    private func calculate(_ scope:ObjectiveScope) async throws {
+        var state = ObjectiveState(scope:scope)
+        let now = Date()
+        if scope.local || scope.future { try state.accept(.now,.time(now)) }
+        if let interval = scope.interval { try state.accept(.duration,.interval(Double(interval))) }
+        if let trip = scope.route, let mode = scope.mode {
+            expires = Date().addingTimeInterval(90)
+            let duration = try await estimate(trip,mode:mode)
+            try state.accept(.travel,.interval(duration))
+        }
+        for op in [CapabilityID.convert,.add] where (op == .convert ? scope.unit != nil : scope.future) {
+            guard let value = state.localResult(op,now:now) else { throw IntentGate.unsupported }
+            try state.accept(op,value)
+        }
+        guard let answer = state.answer else { throw IntentGate.unsupported }
+        let facts = answer.components(separatedBy:"\n").map {
+            PhoneResult.Fact("Device calculation",$0,subject:scope.mode?.rawValue,observedAt:now,route:scope.route)
+        }
+        answered = true
+        phoneResult = .init(.verified,facts,observedAt:now,receipt:.time)
+        progress(answer,code:"verified calculation")
     }
 
     private func runJob(_ job:Job) async throws {
@@ -432,6 +480,7 @@ final class LiveAgent: ObservableObject {
         historical = false
         continued = false
         completedTools = []
+        sentValues = []
         timerReceipt = nil
         clockStartPending = false
         sources = []
@@ -537,7 +586,7 @@ final class LiveAgent: ObservableObject {
             expires = Date().addingTimeInterval(120)
             let matches = found.map { PhoneResult.Fact("Apple Maps result",$0.name) }
             guard open else {
-                phoneResult = PhoneResult(.observed,matches)
+                phoneResult = PhoneResult(.observed,matches,receipt:.places)
                 answered = true
                 progress("Choose a place to open it in Maps.",code:"search results")
                 return
@@ -561,7 +610,7 @@ final class LiveAgent: ObservableObject {
             let seconds = try await estimate(trip,mode:mode)
             answered = true
             let estimate = "About \(Int(ceil(seconds/60))) min by \(mode.rawValue) • Apple Maps estimate for departure now."
-            phoneResult = .init(.verified,[.init("Apple Maps ETA",estimate,subject:mode.rawValue,route:trip)])
+            phoneResult = .init(.verified,[.init("Apple Maps ETA",estimate,subject:mode.rawValue,route:trip)],receipt:.travel)
             progress(estimate,code:"eta verified " + mode.rawValue)
         case .route(let trip), .compare(let trip,_):
             let pickup = try await resolve(trip.pickup, start:true)
@@ -764,7 +813,7 @@ final class LiveAgent: ObservableObject {
             record("Verified the timer ID and countdown duration with iOS")
             answered = true
             report("Started a timer for " + duration.label + ".",code:"results timer verified",
-                   outcome:.verified,source:"iOS timer",required:[duration.label])
+                   outcome:.verified,source:"iOS timer",required:[duration.label],receipt:.timer)
             return
         }
         if case .web(let query) = tool {
@@ -785,7 +834,7 @@ final class LiveAgent: ObservableObject {
             if let excerpt = selection?.first, let index = hits.firstIndex(where:{ $0.snippet == excerpt }) {
                 sources.insert(sources.remove(at:index),at:0)
                 answered = true
-                phoneResult = PhoneResult(.observed,[.init(hits[index].url.host ?? "Web excerpt",excerpt)])
+                phoneResult = PhoneResult(.observed,[.init(hits[index].url.host ?? "Web excerpt",excerpt)],receipt:.web)
                 progress("From " + (sources.first?.url.host ?? "the web") + " · “" + excerpt + "”",code:"results web evidence")
             } else {
                 report("I found these sources but couldn’t verify a direct answer.",code:"results web links",outcome:.unverified,source:"Web search")
@@ -808,7 +857,7 @@ final class LiveAgent: ObservableObject {
         try await withIndexedApp(target) { reader in
             if !probe, case .open = tool {
                 answered = true
-                report("Opened " + target.name + ".",code:"results opened",outcome:.verified,source:"App launch",required:[target.name])
+                report("Opened " + target.name + ".",code:"results opened",outcome:.verified,source:"App launch",required:[target.name],receipt:.launched)
                 return
             }
             try await Task.sleep(for:.milliseconds(900))
@@ -822,12 +871,12 @@ final class LiveAgent: ObservableObject {
                 progress("Checked controls.",code:"results " + result)
             } else if result == "verified" {
                 answered = true
-                report("Created a new note and verified the text in Notes.",code:"results verified note",outcome:.verified,source:"Apple Notes")
+                report("Created a new note and verified the text in Notes.",code:"results verified note",outcome:.verified,source:"Apple Notes",receipt:.note)
             } else if result == "shutter" {
                 answered = true
                 report("Pressed the shutter once. Check Camera to verify the photo was saved.",
                        code:"results shutter",outcome:.partial,source:"Camera shutter only",
-                       required:["Check Camera to verify the photo was saved."])
+                       required:["Check Camera to verify the photo was saved."],receipt:.shutter)
             } else if result == "uncertain" || result.hasPrefix("typed ") {
                 throw LiveIssue("I couldn’t verify the result in " + target.name + ". Check the app before retrying (" + result + ").")
             } else {
@@ -849,7 +898,7 @@ final class LiveAgent: ObservableObject {
         let visual = try screenSharing()
         try await self.withIndexedApp(scope.app,extended:scope.effect != .browse) { reader in
             do {
-                guard await self.offMain({ reader.configureInteraction(scope.effect.inputs) }) else { throw IntentGate.unsupported }
+                guard await self.offMain({ reader.configureInteraction(scope.inputs) }) else { throw IntentGate.unsupported }
                 try await self.explore(scope,reader:reader,visual:visual)
             } catch {
                 _ = await self.offMain { reader.returnToReader() }
@@ -899,7 +948,7 @@ final class LiveAgent: ObservableObject {
             guard let reading = result.countdown else { throw LiveIssue("I couldn’t verify the timer controls. I didn’t press Start.") }
             answered = true
             report("Started a timer for " + timer.label + " in Clock. Verified the countdown at " + reading.excerpt + ".",
-                   code:"clock timer verified",outcome:.verified,source:"Clock",required:[timer.label])
+                   code:"clock timer verified",outcome:.verified,source:"Clock",required:[timer.label],receipt:.timer)
             return
         }
         guard !result.excerpts.isEmpty else { throw LiveIssue("I couldn’t verify an answer with the available controls.") }
@@ -924,7 +973,7 @@ final class LiveAgent: ObservableObject {
         var result = NavigationResult()
         let provider = PhoneApp.allCases.first { $0.bundle == app.bundle }
         let appNote = provider.flatMap { AppKnowledge.note(for:$0) }
-        var planner = GeneralAgent(goal:scope.goal,app:app.name,preview:isFare,hasImage:visual,appNote:appNote,effect:scope.effect)
+        var planner = GeneralAgent(goal:scope.goal,app:app.name,preview:isFare,hasImage:visual,appNote:appNote,effect:scope.effect,search:scope.search,earlier:scope.earlier,context:scope.context)
         let extended = isFare || scope.effect != .browse
         let deadline = ContinuousClock.now.advanced(by:.seconds(extended ? 83 : 33))
         func check() throws {
@@ -1003,14 +1052,42 @@ final class LiveAgent: ObservableObject {
             }
             try check()
             switch step {
-            case .bind(let index,let grant):
-                let status = await offMain { reader.bindInteraction(grant.input,row:index,bundle:app.bundle) }
-                if status == "bound" {
-                    planner.didBind(grant)
-                    record("Matched an approved value to a fresh control in " + app.name)
-                } else {
-                    planner.record(ToolOutcome(driver:status))
+            case .input(let index,let grant,let replace):
+                let outcome = try await DirectInput.run(page:page,index:index,grant:grant,replace:replace,bind:{
+                    try check()
+                    let status = await offMain { reader.bindInteraction(grant.input,row:index,bundle:app.bundle) }
+                    return status == "bound" ? .verified : ToolOutcome(driver:status)
+                },read:{
+                    try check()
+                    let current = await offMain { reader.readIndexed(app.bundle) }
+                    try check()
+                    return AgentPage(app:app.name,snapshot:current)
+                },send:{ id in
+                    try check()
+                    let result = ToolOutcome(driver:await offMain { reader.navigateIndexed(app.bundle,row:id) })
+                    if result == .sent {
+                        // Never convert a cancellation after dispatch into a retry.
+                        do { try await Task.sleep(for:.milliseconds(850)) }
+                        catch { return .uncertain }
+                    }
+                    return result
+                })
+                planner.didInput(grant,outcome:outcome)
+                sentValues.formUnion(planner.consumed)
+                if outcome == .uncertain {
+                    let first = await offMain { reader.readIndexed(app.bundle) }
+                    let second = await offMain { reader.readIndexed(app.bundle) }
+                    if (first as NSDictionary).isEqual(to:second),
+                       let fresh = AgentPage(app:app.name,snapshot:second),
+                       let fact = DirectInput.observedValue(on:fresh,original:page.rows[index],grant:grant) {
+                        let warning = "I couldn’t confirm the input. No further action was taken."
+                        result.excerpts = [fact.value]
+                        result.observation = .init(.partial,[.init(app.name,warning),fact],required:[warning])
+                        return result
+                    }
+                    throw UncertainInput(app:app.name)
                 }
+                record("Input in " + app.name + " · " + outcome.rawValue)
                 continue
             case .capture(let ids):
                 let fresh = await offMain { reader.readIndexed(app.bundle) }
@@ -1067,20 +1144,12 @@ final class LiveAgent: ObservableObject {
                 if outcome == .uncertain {
                     // No further dispatch, even if the screen looks unchanged.
                     try await Task.sleep(for:.milliseconds(900))
-                    let first = await offMain { reader.readIndexed(app.bundle) }
-                    try check()
-                    let second = await offMain { reader.readIndexed(app.bundle) }
-                    if (first as NSDictionary).isEqual(to:second), let current = AgentPage(app:app.name,snapshot:second),
-                       let id = planner.verifiedEffect(of:page.rows[index],on:current) {
-                        result.excerpts = [current.rows[id].text]
-                        result.observation = PhoneResult(.partial,[.init(app.name,"The input outcome was uncertain. No further action was taken."),
-                            .init(app.name,current.rows[id].text,verification:.observed)],required:["No further action was taken."])
-                        return result
-                    }
+                    _ = await offMain { reader.readIndexed(app.bundle) }
                     throw UncertainInput(app:app.name)
                 }
                 beforeDispatch = page
                 planner.didSend(page.rows[index])
+                sentValues.formUnion(planner.consumed)
                 switch kind {
                 case "scrollDown": record("Scrolled down")
                 case "scrollUp": record("Scrolled up")
@@ -1090,7 +1159,7 @@ final class LiveAgent: ObservableObject {
                 case "type":
                     record("Sent the approved text to " + app.name)
                 case "tap" where page.rows[index].binding == "result":
-                    record("Selected the exact search result in " + app.name)
+                    record("Tapped a matching search result in " + app.name)
                 case "tap" where page.rows[index].binding == "target":
                     record("Tapped the approved control in " + app.name)
                 case "focus": record("Focused a field in " + app.name)
@@ -1131,7 +1200,7 @@ final class LiveAgent: ObservableObject {
                               before.seconds > after.seconds, before.seconds - after.seconds < 35,
                               ids.contains(where:{ page.rows[$0].text == before.excerpt }) {
                         result.excerpts = [after.excerpt,"Pause"]
-                        result.observation = .init(.observed,[.init("Clock","Running countdown at " + after.excerpt + " with Pause visible.")])
+                        result.observation = .init(.observed,[.init("Clock","Running countdown at " + after.excerpt + " with Pause visible.")],receipt:.screen)
                     } else {
                         planner.record(.stale)
                         continue
@@ -1140,10 +1209,12 @@ final class LiveAgent: ObservableObject {
                 return result
             case .ask, .stop:
                 if !isFare, case .ask(let question) = step {
-                    let approved:[String]
-                    if case .task(let policy) = scope.effect { approved = policy.sources } else { approved = [] }
+                    let policy:TaskScope?
+                    if case .task(let current) = scope.effect { policy = current } else { policy = nil }
                     throw Clarification(pending:PendingQuestion(goal:scope.goal,question:question,app:app,
-                                                                consumed:scope.priorInputs.union(planner.consumed),approved:approved))
+                                                                consumed:scope.priorInputs.union(planner.consumed),approved:policy?.sources ?? [],
+                                                                search:planner.lastSearch,captured:planner.captured,
+                                                                criteria:policy?.criteria ?? [],constraints:scope.constraints))
                 }
                 result.trace.append(planner.rejected ? "rejected" : step == .stop ? "stop" : "ask")
                 return result
@@ -1614,7 +1685,7 @@ extension LiveAgent {
                 }
             }
             answered = hits == pages.count
-            phoneResult = PhoneResult(answered ? .observed : hits == 0 ? .unverified : .partial,evidence)
+            phoneResult = PhoneResult(answered ? .observed : hits == 0 ? .unverified : .partial,evidence,receipt:.screen)
             progress(answered ? (directAnswer ?? "Here’s what I found.") : "I couldn’t verify the answer on the visible screen.",code:"pages \(pages.count) front \(front) selected \(hits)" + quality)
             return
         }
@@ -1623,7 +1694,7 @@ extension LiveAgent {
         report(apps.contains(where: \.ride) ? "Read-only check complete. No verified fares to compare." :
                     (place == nil ? "Screen checked." : "Verified in Maps • " + (place?.name ?? "")),
                  code:"observed " + apps.map(\.rawValue).joined(separator:",") + " " + last,
-                 outcome:place == nil ? .observed : .verified,source:apps.map(\.rawValue).joined(separator:", "))
+                 outcome:place == nil ? .observed : .verified,source:apps.map(\.rawValue).joined(separator:", "),receipt:place == nil ? .screen : .places)
     }
 }
 #endif
@@ -1754,6 +1825,17 @@ extension LiveAgent {
             let scores = try await SolRunner.shared.compareFareInputs()
             try JSONEncoder().encode(scores).write(to:URL.documentsDirectory.appending(path:"fare-inputs.json"),options:.atomic)
             self.progress("Finished the comparison.",code:"fare benchmark complete")
+        }
+    }
+
+    func contractTest() {
+        guard !busy else { return }
+        diagnostic = true
+        request = "Check Sol response formats"
+        perform {
+            self.progress("Checking response formats…",code:"Contract check starting")
+            let summary = try await SolRunner.shared.checkContracts()
+            self.progress(summary,code:summary)
         }
     }
 

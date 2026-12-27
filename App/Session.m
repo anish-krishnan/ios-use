@@ -774,7 +774,7 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
                 return @"denied";
         }
         BOOL location = [action[@"locationOnly"] boolValue];
-        if (location && (![_lastVerified isEqual:@"com.waymo.client"] || _selectedPlaces.count != 2)) return @"blocked";
+        if (location && !WaymoPickupAuthorized(_lastVerified,_selectedPlaces)) return @"blocked";
         double observed = 0;
         for (int pass = 0; pass < 2; pass++) {
             if (pass) [NSThread sleepForTimeInterval:0.2];

@@ -36,6 +36,9 @@
 		5D87BC5F0CA77293BBACB29F /* llama-CPP-MIT.txt in Resources */ = {isa = PBXBuildFile; fileRef = 69F3844C65F3341F55057852 /* llama-CPP-MIT.txt */; };
 		63F831B2D8854F9170AFA037 /* Objective.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79991E6CDF3B0C58BA07F6B2 /* Objective.swift */; };
 		D3C1BDDE0124464D882AA0F3 /* GeneralAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1338F03CBA942908381FD01 /* GeneralAgent.swift */; };
+		B6B177C2D2C21B9D2A982A88 /* OfflineRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BA3400E191496BA927C3B18 /* OfflineRequests.swift */; };
+		E856D07A014C83383BA6787E /* OfflineRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 607EF557D0BCC2B075120614 /* OfflineRouting.swift */; };
+		9CFFDC4040686D5960874A5C /* DirectInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825245F0661AB490F4E48240 /* DirectInput.swift */; };
 		6E871A3E61E6414468A465E5 /* PhoneTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF9CCEA74C93AD2027F9148C /* PhoneTools.swift */; };
 		6F8FBFDC1F1FC6482B9D0A46 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 946CEA9CF32B0A8C9721BBA5 /* Assets.xcassets */; };
 		70838B070D18681F68AC1FB4 /* Observations.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7D6746199F8E7CE73031FCB /* Observations.swift */; };
@@ -54,6 +57,9 @@
 		A008C28427722BEAF4DB0DA0 /* ControlPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17D6BE10BB9177D46D445947 /* ControlPlanner.swift */; };
 		A3F33CFB898DD4A3A253674E /* Objective.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79991E6CDF3B0C58BA07F6B2 /* Objective.swift */; };
 		9E8992FDE08C41F4920C3B3D /* GeneralAgent.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1338F03CBA942908381FD01 /* GeneralAgent.swift */; };
+		59B05563ED6C01F77CFC1A3C /* OfflineRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BA3400E191496BA927C3B18 /* OfflineRequests.swift */; };
+		0AEC9114A17D4F3E8C10B644 /* OfflineRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 607EF557D0BCC2B075120614 /* OfflineRouting.swift */; };
+		E074597A0DDDFF97FFAB5A53 /* DirectInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 825245F0661AB490F4E48240 /* DirectInput.swift */; };
 		A458C1DD3E1EE881755EFC36 /* TabNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 277793050E6C33DDAD906257 /* TabNavigation.swift */; };
 		A67ED413F12B2FF12DEE9624 /* Planner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 550133517A715819DC7D7A4E /* Planner.swift */; };
 		AF9F0B7C38BE8793D947D71F /* ChatBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8EBF95718B76094AE3285F47 /* ChatBench.swift */; };
@@ -73,8 +79,10 @@
 		D735E45F24BB6063C8BB4DC8 /* PlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B467D69F38C0633CFDD9C33 /* PlannerTests.swift */; };
 		D7D10A08FA551921E9476637 /* Replay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CB50A46963312ED04132044 /* Replay.swift */; };
 		F90C523B8BE25AD03AC890FE /* ClockPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = C210286E1A54A1038F1DD7CA /* ClockPolicy.m */; };
+		379D1ED0617F7F8F2543B5C7 /* WaymoPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = 6526E6BEDF212BFD7C25A4D0 /* WaymoPolicy.m */; };
 		DB3E42DB4135CFF97EC296F1 /* Screen.m in Sources */ = {isa = PBXBuildFile; fileRef = F6CDDB573BD53FB05654D3CB /* Screen.m */; };
 		7F1054D1234567890BC120FA /* ClockPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = C210286E1A54A1038F1DD7CA /* ClockPolicy.m */; };
+		BDCCEED55BD9193F5C3A2C15 /* WaymoPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = 6526E6BEDF212BFD7C25A4D0 /* WaymoPolicy.m */; };
 		E1A2A29D97ECEC89BD1FE057 /* Screen.m in Sources */ = {isa = PBXBuildFile; fileRef = F6CDDB573BD53FB05654D3CB /* Screen.m */; };
 		E79350F1726484155DF7E406 /* Feedback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 564A612E4CA910B9FD284C3E /* Feedback.swift */; };
 		EFC49AEA6579A6DBF429D446 /* ModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B9EA8D0E6BE645801B5CB1E /* ModelPicker.swift */; };
@@ -119,6 +127,9 @@
 		79163430F28CCC9D22EA0CE9 /* Session.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Session.m; sourceTree = "<group>"; };
 		79991E6CDF3B0C58BA07F6B2 /* Objective.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Objective.swift; sourceTree = "<group>"; };
 		E1338F03CBA942908381FD01 /* GeneralAgent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralAgent.swift; sourceTree = "<group>"; };
+		4BA3400E191496BA927C3B18 /* OfflineRequests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineRequests.swift; sourceTree = "<group>"; };
+		607EF557D0BCC2B075120614 /* OfflineRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineRouting.swift; sourceTree = "<group>"; };
+		825245F0661AB490F4E48240 /* DirectInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectInput.swift; sourceTree = "<group>"; };
 		7B9EA8D0E6BE645801B5CB1E /* ModelPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelPicker.swift; sourceTree = "<group>"; };
 		8D0AF613A180AE6C65A9E352 /* cases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = cases.json; sourceTree = "<group>"; };
 		8EBF95718B76094AE3285F47 /* ChatBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatBench.swift; sourceTree = "<group>"; };
@@ -151,7 +162,9 @@
 		EB195B20B105AF7DEB20850A /* prompts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = prompts; path = Replay/prompts; sourceTree = SOURCE_ROOT; };
 		EF9CCEA74C93AD2027F9148C /* PhoneTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTools.swift; sourceTree = "<group>"; };
 		C210286E1A54A1038F1DD7CA /* ClockPolicy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ClockPolicy.m; sourceTree = "<group>"; };
+		6526E6BEDF212BFD7C25A4D0 /* WaymoPolicy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = WaymoPolicy.m; sourceTree = "<group>"; };
 		C210286E1A54A1038F1DD7CB /* ClockPolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ClockPolicy.h; sourceTree = "<group>"; };
+		5ADF2325D38EAAC4E81F042A /* WaymoPolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = WaymoPolicy.h; sourceTree = "<group>"; };
 		F6CDDB573BD53FB05654D3CB /* Screen.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Screen.m; sourceTree = "<group>"; };
 		FC180F7FDB090F3D595A8714 /* Screen.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Screen.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -204,7 +217,9 @@
 				E46DC2388B2E378D819C7350 /* RunLog.swift */,
 				FC180F7FDB090F3D595A8714 /* Screen.h */,
 				C210286E1A54A1038F1DD7CA /* ClockPolicy.m */,
+				6526E6BEDF212BFD7C25A4D0 /* WaymoPolicy.m */,
 				C210286E1A54A1038F1DD7CB /* ClockPolicy.h */,
+				5ADF2325D38EAAC4E81F042A /* WaymoPolicy.h */,
 				F6CDDB573BD53FB05654D3CB /* Screen.m */,
 				9AE4AC116E0F08D8BE0254AA /* Session.h */,
 				79163430F28CCC9D22EA0CE9 /* Session.m */,
@@ -285,6 +300,9 @@
 				02BC207CDEC8CFF9FCE19233 /* Intent.swift */,
 				79991E6CDF3B0C58BA07F6B2 /* Objective.swift */,
 				E1338F03CBA942908381FD01 /* GeneralAgent.swift */,
+				4BA3400E191496BA927C3B18 /* OfflineRequests.swift */,
+				607EF557D0BCC2B075120614 /* OfflineRouting.swift */,
+				825245F0661AB490F4E48240 /* DirectInput.swift */,
 				C7D6746199F8E7CE73031FCB /* Observations.swift */,
 				EF9CCEA74C93AD2027F9148C /* PhoneTools.swift */,
 				277793050E6C33DDAD906257 /* TabNavigation.swift */,
@@ -466,6 +484,9 @@
 				5D44126257408DE6633698E2 /* ModelTransferTests.swift in Sources */,
 				A3F33CFB898DD4A3A253674E /* Objective.swift in Sources */,
 				9E8992FDE08C41F4920C3B3D /* GeneralAgent.swift in Sources */,
+				59B05563ED6C01F77CFC1A3C /* OfflineRequests.swift in Sources */,
+				0AEC9114A17D4F3E8C10B644 /* OfflineRouting.swift in Sources */,
+				E074597A0DDDFF97FFAB5A53 /* DirectInput.swift in Sources */,
 				70838B070D18681F68AC1FB4 /* Observations.swift in Sources */,
 				B76A771A8CDE6BCD78666330 /* PhoneTools.swift in Sources */,
 				A67ED413F12B2FF12DEE9624 /* Planner.swift in Sources */,
@@ -474,6 +495,7 @@
 				0058E280BFFFB99E73DBB4EC /* RunLogTests.swift in Sources */,
 				8E2CF263C0E359FBB6357628 /* Samples.swift in Sources */,
 				7F1054D1234567890BC120FA /* ClockPolicy.m in Sources */,
+				BDCCEED55BD9193F5C3A2C15 /* WaymoPolicy.m in Sources */,
 				E1A2A29D97ECEC89BD1FE057 /* Screen.m in Sources */,
 				034CC0F94747ADC1F2E749CA /* ScreenTests.m in Sources */,
 				2C2CA589572BB10304425EBA /* TabNavigation.swift in Sources */,
@@ -507,6 +529,9 @@
 				7EFA7C6CBB8A56ADC0E5522A /* ModelTransfer.swift in Sources */,
 				63F831B2D8854F9170AFA037 /* Objective.swift in Sources */,
 				D3C1BDDE0124464D882AA0F3 /* GeneralAgent.swift in Sources */,
+				B6B177C2D2C21B9D2A982A88 /* OfflineRequests.swift in Sources */,
+				E856D07A014C83383BA6787E /* OfflineRouting.swift in Sources */,
+				9CFFDC4040686D5960874A5C /* DirectInput.swift in Sources */,
 				F8ECFA4821AD9F1BCC8FDCD4 /* Observations.swift in Sources */,
 				17F265393FE5DBE118E2B260 /* PhoneTimer.swift in Sources */,
 				6E871A3E61E6414468A465E5 /* PhoneTools.swift in Sources */,
@@ -515,6 +540,7 @@
 				D7D10A08FA551921E9476637 /* Replay.swift in Sources */,
 				8B59938033A2227E0AAFF902 /* Samples.swift in Sources */,
 				F90C523B8BE25AD03AC890FE /* ClockPolicy.m in Sources */,
+				379D1ED0617F7F8F2543B5C7 /* WaymoPolicy.m in Sources */,
 				DB3E42DB4135CFF97EC296F1 /* Screen.m in Sources */,
 				797E4BB9020641DD63B87AAA /* Session.m in Sources */,
 				A458C1DD3E1EE881755EFC36 /* TabNavigation.swift in Sources */,

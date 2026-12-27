@@ -37,48 +37,4 @@ struct InstalledApp: Codable, Equatable, Sendable {
 // No app IDs, links or screen labels from a model can select a destination.
 enum PhoneTool: Equatable, Sendable {
     case open(String), note(String), photo, web(String), timer(TimerRequest)
-
-    static func parse(_ input:String) throws -> Self? {
-        let text = input.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= 2048, !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw LiveIssue("Use one request on a single line.")
-        }
-        func extract(_ body:String) -> String? {
-            let prefix = #"^(?:(?:can|could|would) you +)?(?:please +)?"#
-            guard let re = try? NSRegularExpression(pattern:prefix+body+#"[.?!]?$"#,options:.caseInsensitive),
-                  let hit = re.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)) else { return nil }
-            if hit.numberOfRanges == 1 { return "" }
-            for i in 1..<hit.numberOfRanges {
-                if let range = Range(hit.range(at:i),in:text) { return String(text[range]) }
-            }
-            return nil
-        }
-        let noteVerb = #"(?:(?:open (?:apple )?notes? and )?(?:make|create|write|start) (?:a )?(?:new )?note(?: in (?:apple )?notes)?|new note)"#
-        let content = #"(?: *: *| +(?:(?:and )?(?:add|write|type|put) |with |saying |that says |containing )(?:(?:the )?text *:? *)?)"#
-        let quoted = #"(?:'([^']+)'|"([^"]+)"|“([^”]+)”|‘([^’]+)’)"#
-        if let literal = extract(noteVerb+content+quoted) {
-            guard !literal.trimmingCharacters(in:.whitespaces).isEmpty, literal.utf16.count <= 1500 else {
-                throw LiveIssue("Use 1–1500 characters in the note.")
-            }
-            return .note(literal)
-        }
-        if extract(noteVerb + #"(?: .+|:.*)?"#) != nil {
-            throw LiveIssue("Put the exact note in quotes, for example “Create a note with ‘Pack lunch’”.")
-        }
-        if extract(#"(?:(?:open|launch) (?:the )?camera(?: app)?(?:,? and| then)? )?(?:take|capture|snap) (?:a |one )?(?:photo|picture|pic)(?: with (?:the )?camera)?"#) != nil {
-            return .photo
-        }
-        if let query = extract(#"(?:(?:search|check) (?:the )?(?:web|internet|online)(?: for)?|web search(?: for)?|look up online|look up on the web) *:? +(.+?)"#) ??
-            extract(#"look up (.+?) (?:online|on the web)"#) {
-            return .web(try IntentGate.webSubject(query))
-        }
-        if let timer = try TimerRequest.parse(text) { return .timer(timer) }
-        if let title = extract(#"(?:open|launch|bring up|switch to|start) +(.{1,100}?)"#),
-           !title.contains("://") {
-            if title.range(of:#"\b(?:and |then |to )"#,options:[.regularExpression,.caseInsensitive]) != nil,
-               (try? InstalledApp.resolve(title,in:InstalledApp.catalog())) == nil { return nil }
-            return .open(title)
-        }
-        return nil
-    }
 }

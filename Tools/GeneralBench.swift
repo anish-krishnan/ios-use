@@ -206,7 +206,7 @@ enum GeneralBench {
             let step = try await agent.decide(before,using:meter)
             try Task.checkCancellation()
             switch step {
-            case .bind, .capture:
+            case .input, .capture:
                 end = .blocked
                 break loop
             case .wait:
