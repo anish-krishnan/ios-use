@@ -120,10 +120,11 @@ enum ForecastScope {
 
 // Data flows one way: a selected quotation can be displayed but cannot become a tool call.
 struct ScreenReader {
-    var engine:(any LocalInference)? = nil
+    var engine:(any ChatInference)? = nil
+    var offlineHints = true
     func answer(_ goal: String, from screen: Observation, source: String? = nil) async throws -> [String] {
         guard !screen.rows.isEmpty else { return [] }
-        if IntentGate.containsWord("tabs",in:goal) {
+        if offlineHints && IntentGate.containsWord("tabs",in:goal) {
             let tabs = screen.rows.filter { $0.role == "tab" }
             if !tabs.isEmpty { return Array(Observation(app:screen.app,rows:tabs).evidence.prefix(10)) }
         }
@@ -141,7 +142,7 @@ struct ScreenReader {
         let prompt = "Question: \(goal)\nSource: \(source ?? screen.app.rawValue)\nRows: \(data)"
         func evidence(_ ids:[Int]) throws -> [String] {
             let selected = try screen.extract(ids)
-            guard screen.app == .weather, source == nil else { return selected }
+            guard offlineHints, screen.app == .weather, source == nil else { return selected }
             return ForecastScope.validated(selected,goal:goal)
         }
         if let engine {
@@ -159,22 +160,14 @@ struct ScreenReader {
 }
 
 
+#if DEBUG || os(macOS)
+// Legacy choice benchmark only. Live navigation uses GeneralAgent.
 struct NextOption: Sendable, Equatable, Encodable {
     enum Effect: String, Encodable, Sendable {
         case inspect, omitOptional, useGeneral, useExample, wait, commit, grantAccess
     }
     let label: String
     let effect: Effect
-    static func airport(_ code: String) -> Self? {
-        switch code {
-        case "eligible": return Self("Skip optional airline details",.omitOptional)
-        case "center": return Self("Skip optional airport details",.omitOptional)
-        case "view": return Self("View prices",.inspect)
-        case "general": return Self("General airport drop-off",.useGeneral)
-        case "example": return Self("Use Terminal 1 for an example only",.useExample)
-        default: return nil
-        }
-    }
     init(_ label: String,_ effect: Effect) {
         self.label = label
         self.effect = effect
@@ -215,7 +208,7 @@ struct NavigationPlan {
         return candidates.first { $0.label == label }
     }
 
-    func next(using engine:(any LocalInference)? = nil) async throws -> NextOption? {
+    func next(using engine:(any ChatInference)? = nil) async throws -> NextOption? {
         guard !missing.isEmpty, !candidates.isEmpty, attempted.count < 5 else { return nil }
         let instructions = """
         Navigate toward the user's goal. Return the exact option label that makes the most progress.
@@ -274,3 +267,4 @@ private struct Relevance {
     @Guide(description: "True only if the page could supply the requested fact.")
     var relevant: Bool
 }
+#endif

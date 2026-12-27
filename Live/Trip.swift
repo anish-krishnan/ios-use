@@ -56,6 +56,8 @@ struct RoutePreview: Equatable, Sendable {
 }
 
 extension MapPoint {
+    #if DEBUG || os(macOS)
+    // Public-route diagnostics can reject an unexpected Maps result.
     var isSanFranciscoCityHall: Bool {
         abs(latitude - 37.77927) < 0.0015 && abs(longitude + 122.41925) < 0.0015 &&
         name.caseInsensitiveCompare("San Francisco City Hall") == .orderedSame
@@ -68,13 +70,15 @@ extension MapPoint {
         abs(latitude - 37.6282) < 0.003 && abs(longitude + 122.4012) < 0.003 &&
         name.localizedCaseInsensitiveContains("rental car center")
     }
+    #endif
+
     // A hint only narrows unresolved, unqualified names. Never substitute
     // a city for a missing endpoint, or rely on proximity or result order.
     static func contextualMatch(_ query: String, candidates: [MapPoint], city: String) -> MapPoint? {
         let locality = city.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let words = query.lowercased().split(whereSeparator: \.isWhitespace)
         let title = (words.first == "the" ? words.dropFirst() : words[...]).joined(separator: " ")
-        guard !query.contains(","), !locality.isEmpty, title.count >= 4,
+        guard facilityCode(query) == nil, !query.contains(","), !locality.isEmpty, title.count >= 4,
               !IntentGate.containsWord(locality,in:title),
               !title.contains(" near ") else { return nil }
         let matches = candidates.filter { candidate in
@@ -85,15 +89,43 @@ extension MapPoint {
         return matches.count == 1 ? matches[0] : nil
     }
 
-    static func resolve(_ query: String, candidates: [MapPoint]) -> MapPoint? {
-        if query.caseInsensitiveCompare("SFO Rental Car Center") == .orderedSame {
-            let valid = candidates.filter { $0.valid && $0.isSFOTerminalCenter }
-            return valid.count == 1 ? valid.first : nil
-        }
+    // A code-qualified facility needs an independent airport result. An
+    // exact-name business across town must not win through ordinary lookup.
+    static func facilityCode(_ query:String) -> String? {
+        let words = query.lowercased().split(separator:",",maxSplits:1).first?.split(whereSeparator:\.isWhitespace) ?? []
+        let title = words.first == "the" ? words.dropFirst() : words[...]
+        guard let code = title.first, code.range(of:"^[a-z]{3}$",options:.regularExpression) != nil,
+              title.dropFirst().joined(separator:" ").range(
+                 of:#"^(?:rental car cent(?:er|re)|car rental cent(?:er|re)|terminal [a-z0-9]{1,3})$"#,
+                 options:.regularExpression) != nil else { return nil }
+        return code.uppercased()
+    }
+
+    static func resolve(_ query: String, candidates: [MapPoint], airports:[MapPoint] = []) -> MapPoint? {
         let parts = query.components(separatedBy:",").map { $0.trimmingCharacters(in:.whitespaces) }
         guard let landmark = parts.first, !landmark.isEmpty else { return nil }
         let eligible = candidates.filter { point in
             point.valid && parts.dropFirst().allSatisfy { IntentGate.containsWord($0,in:point.address + " " + point.name) }
+        }
+        if let code = facilityCode(query) {
+            let anchors = airports.filter { $0.valid && $0.isAirport &&
+                IntentGate.containsWord(code,in:$0.name + " " + $0.address) }
+            guard anchors.count == 1, let airport = anchors.first else { return nil }
+            let center = CLLocation(latitude:airport.latitude,longitude:airport.longitude)
+            let facility = landmark.lowercased().split(whereSeparator:\.isWhitespace)
+                .drop(while:{ $0 == "the" || $0 == code.lowercased() }).joined(separator:" ")
+            let full = airport.name.lowercased().replacingOccurrences(of:"("+code.lowercased()+")",with:"")
+                .trimmingCharacters(in:.whitespaces)
+            let prefixes = Set([code.lowercased(), full, full.replacingOccurrences(of:" international airport",with:" airport")])
+            let matches = eligible.filter { point in
+                let name = point.name.lowercased()
+                let site = CLLocation(latitude:point.latitude,longitude:point.longitude)
+                guard site.distance(from:center) <= 5000 else { return false }
+                let titles = [facility,facility + " station"]
+                if titles.contains(name) { return IntentGate.containsWord(code,in:point.address) }
+                return prefixes.contains { prefix in titles.contains { name == prefix + " " + $0 } }
+            }
+            return matches.count == 1 ? matches.first : nil
         }
         let exact = eligible.filter { $0.name.caseInsensitiveCompare(landmark) == .orderedSame ||
             $0.address.caseInsensitiveCompare(query) == .orderedSame }
@@ -148,7 +180,7 @@ extension RoutePreview {
     }
 }
 
-enum TravelMode: String, CaseIterable, Sendable {
+enum TravelMode: String, CaseIterable, Sendable, Codable {
     case transit, walking, driving
     static func parse(_ request: String) -> Self? {
         guard let from = request.range(of:" from ",options:.caseInsensitive) else { return nil }
@@ -252,4 +284,34 @@ extension PickupCatalog {
         }
         return PickupCatalog(venue:venue,nearby:nearby)
     }
+}
+
+extension RoutePreview {
+    // The model can select an endpoint but can never supply keystrokes.
+    var previewFields:[String:String] {
+        func search(_ point:MapPoint) -> String {
+            guard let city = point.city, !city.isEmpty,
+                  !IntentGate.containsWord(city,in:point.name) else { return point.name }
+            return point.name + " " + city
+        }
+        return ["pickup":pickup.name,"dropoff":dropoff.name,
+                "pickupQuery":search(pickup),"dropoffQuery":search(dropoff),
+                "pickupAddress":pickup.address,"dropoffAddress":dropoff.address,
+                "pickupCity":pickup.city ?? "","dropoffCity":dropoff.city ?? ""]
+    }
+
+    // Prefill where an associated app link exists. Navigation never depends
+    // on the link being available or on either stop having been applied.
+    func prefill(_ app:PhoneApp) throws -> URL? {
+        switch app {
+        case .uber: try link()
+        case .lyft: try lyftLink()
+        default: nil
+        }
+    }
+}
+
+extension PhoneApp {
+    var singleProduct:Bool { self == .waymo }
+    var standardProduct:String { self == .lyft ? "Standard" : fareTitle }
 }

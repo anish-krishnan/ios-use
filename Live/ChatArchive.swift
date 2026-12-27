@@ -11,6 +11,28 @@ struct ChatTurn: Identifiable, Codable, Sendable {
     let mapResults: [String]
     let date: Date
     var timer: TimerReceipt? = nil
+    var phoneResult: PhoneResult? = nil
+}
+
+extension ChatTurn {
+    // Conversation context can resolve references, never supply a new grant.
+    // There are no raw tool calls, live target IDs or complete chat records here.
+    struct Context: Encodable, Sendable {
+        let question: String
+        let answer: String
+        let recordedAt: Date
+        let historical = true
+
+        fileprivate init(_ turn: ChatTurn) {
+            question = String(turn.question.prefix(320))
+            answer = String(turn.answer.prefix(480))
+            recordedAt = turn.date
+        }
+    }
+
+    static func recentContext(_ turns: [ChatTurn]) -> [Context] {
+        turns.suffix(2).map(Context.init)
+    }
 }
 
 struct Conversation: Identifiable, Codable, Sendable {

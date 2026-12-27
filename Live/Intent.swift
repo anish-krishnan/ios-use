@@ -80,7 +80,7 @@ enum Job: Equatable, Sendable {
             return "Search for “\(query)” in Apple Maps" + (open ? " and open the matching place." : " and list the results here.")
         case .compare(let trip,let apps):
             let providers = apps.map(\.rawValue).joined(separator:", ")
-            return "Look up “\(trip.pickup)” and “\(trip.dropoff)” in Maps. Preview in " + providers + (apps.contains(.waymo) ? ". Waymo can search supported public stops. Other routes use the existing screen." : ".")
+            return "Look up “\(trip.pickup)” and “\(trip.dropoff)” in Maps. Preview in " + providers + ". Check prices only."
         case .route(let trip):
             return "Look up “\(trip.pickup)” and “\(trip.dropoff)” in Apple Maps. Open a matching route in Uber for an estimate."
         case .inspect(let apps):
@@ -97,10 +97,29 @@ struct LiveIssue: LocalizedError, Equatable {
 
 enum IntentGate {
     static let unsupported = LiveIssue("I couldn’t match that request to a tool. Try asking for one action, such as checking the weather or starting a timer.")
+    // Never fold a trailing task into a search phrase when composition
+    // was rejected. Apply the same check to model-planned web searches.
+    static func webSubject(_ query:String) throws -> String {
+        guard (2...300).contains(query.count),
+              query.range(of:#"[;\n]|\bthen\b|\band\s+(?:also\s+)?(?:after|use|add|take|start|make|create|tell|search|look|open|set|read|ask|check|give|send|show|find|switch|type|book|pay|what|when|where|how)\b"#,options:[.caseInsensitive,.regularExpression]) == nil else {
+            throw LiveIssue("Send the web search on its own so only your search phrase leaves the phone.")
+        }
+        return query
+    }
+
     static func containsWord(_ phrase: String, in text: String) -> Bool {
         let pattern = "(?<![\\p{L}0-9])" + NSRegularExpression.escapedPattern(for: phrase) + "(?![\\p{L}0-9])"
         return text.range(of:pattern,options:[.regularExpression,.caseInsensitive]) != nil
     }
+    // Shared composer and Shortcuts boundary. No words select or veto a task.
+    static func message(_ input:String) throws -> String {
+        let text = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (1...2048).contains(text.count), !text.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains)
+        else { throw LiveIssue("Use one request on a single line.") }
+        return text
+    }
+
+    // Legacy offline tools and service-specific authorization only.
     static func check(_ text: String) throws {
         guard (1...320).contains(text.count), !text.contains("://"),
               !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
@@ -131,7 +150,7 @@ enum IntentGate {
                 : #"^(?:,? please)?[?!.]?$"#
             guard lead.range(of:prefix+action,options:.regularExpression) != nil,
                   tail.range(of:suffix,options:.regularExpression) != nil else { throw unsupported }
-            return proposal.action == .openApp ? .openApp(value) : .webSearch(value)
+            return proposal.action == .openApp ? .openApp(value) : .webSearch(try webSubject(value))
         }
         let mentioned = PhoneApp.allCases.filter { containsWord($0.rawValue,in:request) }
         guard Set(mentioned).isSubset(of:allowed) else { throw LiveIssue("A requested app is unavailable for this task.") }
@@ -167,28 +186,47 @@ enum IntentGate {
 }
 
 enum ChatEngine: String, CaseIterable, Identifiable {
-    case apple, qwen, qwen35
+    case sol, apple, qwen, qwen35
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .sol: "GPT-6.2 Sol"
         case .apple: "Apple Intelligence"
         case .qwen: "Qwen3-VL 4B"
         case .qwen35: "Qwen3.5 4B"
         }
     }
-    static let preference = "ios-use.chatEngine"
+    var trace: String { (self == .sol ? "ChatGPT · " : "On device · ") + title }
+    var supportsObjectives: Bool { self == .sol || self == .qwen35 }
+
+    // Start on Sol once on upgrade, then retain any explicit offline choice.
+    static let preference = "ios-use.chatEngine.v2"
     static func saved(in defaults:UserDefaults = .standard) -> Self {
-        Self(rawValue: defaults.string(forKey:preference) ?? "") ?? .apple
+        Self(rawValue: defaults.string(forKey:preference) ?? "") ?? .sol
     }
 }
 
-enum OutputForm: Sendable { case intent, evidence, choice, relevance }
-protocol LocalInference: Sendable {
+enum OutputForm: Sendable { case intent, evidence, choice, relevance, step, finalResponse }
+protocol ChatInference: Sendable {
     func reply(_ form:OutputForm, instructions:String, input:String) async throws -> Data
 }
 
 struct DevicePlanner {
-    var engine:(any LocalInference)? = nil
+    var engine:(any ChatInference)? = nil
+    static let instructions = """
+    Classify one user request using only these tools.
+    openApp: launch, pull up or switch to an app without inspecting it. Copy only its name into query, omitting polite phrases.
+    webSearch: only if the user explicitly requests a web or online search. Copy the whole search subject or question into query verbatim, without the command or final punctuation.
+    mapSearch: search Apple Maps for any place, business or category. Copy the search phrase unchanged.
+    travelTime: how long a journey by transit, walking or driving takes from one named place to another.
+    readFares: compare prices or check a ride quote, including when there is a destination.
+    inspect: check information using an available app. A topic or app name suffices. A user asking about a fact wants you to consult the relevant app even if they omit the word "app". Choose this to check, show or summarize information in one or several apps. Leave query empty. Never book a ride.
+    unsupported: actions beyond these tools. Never make up a location.
+    Examples: Open Maps and search for Tokyo Tower -> mapSearch, Tokyo Tower.
+    Find a bookstore in Seattle -> mapSearch, bookstore in Seattle.
+    Check Uber and Lyft for prices -> readFares, empty query. Open Calculator -> openApp, Calculator.
+    """
+
     func plan(_ input: String, allowed: Set<PhoneApp>) async throws -> Job {
         let text = input.trimmingCharacters(in:.whitespacesAndNewlines)
         try IntentGate.check(text)
@@ -197,19 +235,7 @@ struct DevicePlanner {
         let hints = readers.map { app in
             app.rawValue + (app.topics.isEmpty ? "" : " (" + app.topics.prefix(5).joined(separator:", ") + ")")
         }
-        let instructions = """
-        Classify one user request using only these tools.
-        openApp: launch, pull up or switch to an app without inspecting it. Copy only its name into query, omitting polite phrases.
-        webSearch: only if the user explicitly requests a web or online search. Copy the whole search subject or question into query verbatim, without the command or final punctuation.
-        mapSearch: search Apple Maps for any place, business or category. Copy the search phrase unchanged.
-        travelTime: how long a journey by transit, walking or driving takes from one named place to another.
-        readFares: compare prices or check a ride quote, including when there is a destination.
-        inspect: check information using an available app. A topic or app name suffices. A user asking about a fact wants you to consult the relevant app even if they omit the word "app". Choose this to check, show or summarize information in one or several apps. Leave query empty. Never book a ride.
-        unsupported: actions beyond these tools. Never make up a location.
-        Examples: Open Maps and search for Tokyo Tower -> mapSearch, Tokyo Tower.
-        Find a bookstore in Seattle -> mapSearch, bookstore in Seattle.
-        Check Uber and Lyft for prices -> readFares, empty query. Open Calculator -> openApp, Calculator.
-        """
+        let instructions = Self.instructions
         let prompt = hints.isEmpty ? text : """
         Available sources for inspect: \(hints.joined(separator:"; ")).
         Use inspect for information from these sources, readFares for ride prices, openApp for launch alone. Never treat changing data as inspection.

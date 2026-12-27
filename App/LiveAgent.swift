@@ -13,15 +13,34 @@ struct Place: Identifiable {
 @MainActor
 final class LiveAgent: ObservableObject {
     @Published private(set) var chatEngine = ChatEngine.saved()
-    private var inference:(any LocalInference)? {
+    @Published var showChatGPT = false
+    @Published var shareScreens = UserDefaults.standard.object(forKey:"sol.shareScreens") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(shareScreens,forKey:"sol.shareScreens") }
+    }
+
+    private func screenSharing() throws -> Bool {
+        try Task.checkCancellation()
+        guard activeEngine == .sol, !diagnostic, UIApplication.shared.applicationState == .active else {
+            throw IntentGate.unsupported
+        }
+        record(shareScreens ? "Sharing full screens with Sol" : "Keeping screenshots on this iPhone")
+        return shareScreens
+    }
+
+    private var activeEngine: ChatEngine {
         #if DEBUG
-        if let testEngine { return testEngine.runner }
+        if let testEngine { return testEngine }
         #endif
-        return chatEngine.runner
+        return chatEngine
+    }
+    private var inference:(any ChatInference)? {
+        if activeEngine == .sol { return SolRunner.shared }
+        return activeEngine.runner
     }
     private var releasing:Task<Void,Never>?
     func selectModel(_ model:ChatEngine) {
         guard !busy else { return }
+        if model != chatEngine { pendingQuestion = nil }
         if model != chatEngine, let old = chatEngine.runner {
             let pending = releasing
             releasing = Task {
@@ -41,6 +60,11 @@ final class LiveAgent: ObservableObject {
     @Published private(set) var fareRows = [FareRow]()
     private var context = ChatContext()
     private var question = ""
+    private var phoneResult: PhoneResult?
+    private var historical = false
+    private var pendingQuestion:PendingQuestion?
+    private var continued = false
+    private var completedTools = [PhoneResult]()
 
     @Published private(set) var conversationID = UUID()
     @Published private(set) var history = [ChatSummary]()
@@ -86,6 +110,7 @@ final class LiveAgent: ObservableObject {
             turns = chat?.turns ?? []
             draft = drafts.removeValue(forKey:conversationID) ?? ""
             calls = []; request = ""; sources = []; question = ""
+            pendingQuestion = nil
             context = chat?.context ?? ChatContext()
             expires = .distantPast
             clear()
@@ -115,8 +140,36 @@ final class LiveAgent: ObservableObject {
         guard !busy else { return }
         request = draft.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !request.isEmpty else { return }
+        // Preserve the draft while connecting. Every Sol turn starts with inference.
+        if chatEngine == .sol, !SolSession.connected {
+            showChatGPT = true
+            return
+        }
         draft = ""
         run()
+    }
+
+    @Published private(set) var actionPrompt:String?
+    private var actionChoice:CheckedContinuation<Bool,Never>?
+
+    func chooseAction(_ approved:Bool) {
+        let pending = actionChoice
+        actionChoice = nil
+        actionPrompt = nil
+        pending?.resume(returning:approved)
+    }
+
+    private func confirm(_ scope:GeneralRequest) async throws {
+        guard !scope.confirmed, let prompt = scope.effect.confirmation(in:scope.app.name) else { return }
+        try Task.checkCancellation()
+        guard UIApplication.shared.applicationState == .active, actionChoice == nil else { throw CancellationError() }
+        let approved = await withCheckedContinuation { pending in
+            actionChoice = pending
+            actionPrompt = prompt
+        }
+        try Task.checkCancellation()
+        guard approved else { throw LiveIssue("Cancelled before opening " + scope.app.name + ".") }
+        record("Approved this action once in " + scope.app.name)
     }
 
     private func record(_ title: String) { calls.append(title) }
@@ -126,6 +179,7 @@ final class LiveAgent: ObservableObject {
     let allowed = Set(PhoneApp.allCases)
     private var sources = [WebHit]()
     private var timerReceipt: TimerReceipt?
+    private var clockStartPending = false
     @Published private(set) var busy = false
     @Published private(set) var status = ""
     @Published private(set) var steps = [String]()
@@ -153,6 +207,7 @@ final class LiveAgent: ObservableObject {
     }
     func cancel() {
         task?.cancel()
+        chooseAction(false)
         search?.cancel()
         directions?.cancel()
         #if !targetEnvironment(simulator)
@@ -172,31 +227,53 @@ final class LiveAgent: ObservableObject {
         #endif
     }
 
+    // Keep the local answer available for offline engines, diagnostics, and
+    // interruptions. Only explicitly recorded outcomes reach the final writer.
+    private func report(_ message: String, code: String, outcome: PhoneResult.Outcome,
+                        source: String, required: [String] = []) {
+        phoneResult = PhoneResult(outcome,[.init(source,message)],required:required)
+        progress(message,code:code)
+    }
+
+    private func writeFinalResponse() async {
+        guard !diagnostic, activeEngine == .sol, !Task.isCancelled, SolSession.connected,
+              !cleanupUnconfirmed, let phoneResult else { return }
+        let fallback = status
+        status = "Writing a reply…"
+        let reply = await FinalResponse.compose(question:question,result:phoneResult,
+                                                historical:historical,
+                                                context:historical || continued ? ChatTurn.recentContext(turns) : [],
+                                                using:SolRunner.shared)
+        status = reply ?? fallback
+        if reply != nil { record("Wrote the reply with Sol from the phone’s results") }
+    }
+
     func run() {
         guard !busy else { return }
         clear()
         perform {
-            if self.chatEngine == .qwen35, let scope = ObjectiveScope(self.request,allowed:self.allowed) {
-                self.record("On device · " + self.chatEngine.title)
-                try await self.pursue(scope,engine:.q35)
+            self.progress("Reading your request…",code:"planning")
+            self.record(self.activeEngine.trace)
+            if self.activeEngine == .sol && !self.diagnostic {
+                try await self.runSol()
+                return
+            }
+            // Offline engines and explicit device diagnostics retain their
+            // local shortcuts. No Sol request passes through this branch.
+            if !self.diagnostic, try GeneralRequest.resolve(self.request) != nil {
+                throw LiveIssue("Switch to Sol to explore this app. Your offline model can still open it.")
+            }
+            if self.activeEngine.supportsObjectives, let engine = self.inference,
+               let scope = ObjectiveScope(self.request,allowed:self.allowed) {
+                try await self.pursue(scope,engine:engine)
                 return
             }
             if let tool = try PhoneTool.parse(self.request) {
-                self.context = ChatContext()
-                self.progress("Reading your request…",code:"direct tool")
-                switch tool {
-                case .open: self.record("Look up the requested app by its installed name")
-                case .note: self.record("Use the quoted text in a new Apple Note")
-                case .timer(let duration): self.record("Read the requested duration · " + duration.label)
-                case .photo: self.record("Check Camera for a single still photo")
-                case .web: self.record("Use the search phrase from this message")
-                }
-                try await self.performTool(tool)
+                try await self.runTool(tool)
                 return
             }
             let expanded = try self.context.expand(self.request)
-            self.record("On device · " + self.chatEngine.title)
-            if let runner = self.chatEngine.runner {
+            if let runner = self.activeEngine.runner {
                 self.status = "Preparing Qwen…"
                 try await runner.prepare()
                 try Task.checkCancellation()
@@ -204,32 +281,140 @@ final class LiveAgent: ObservableObject {
             if expanded != self.request {
                 self.record("Used your previous request • " + expanded)
                 self.request = expanded
-            } else if let previous = self.turns.last, ChatContext.asksAboutHistory(self.request) {
-                self.record("Review the previous answer and its tool results on this phone")
-                self.fareRows = previous.fares
-                self.sources = previous.sources
-                let summary = previous.details + previous.fares.map(\.evidence)
-                let rows = [previous.answer] + summary + previous.calls.suffix(6)
-                let evidence = Observation(app:.maps,rows:rows.map { ScreenNode(role:"history",text:$0,frame:.zero,enabled:false) })
-                let selection = try? await ScreenReader(engine:self.inference).answer(self.request,from:evidence,source:"Previous task in ios-use")
-                try Task.checkCancellation()
-                self.steps = selection?.filter { $0 != previous.answer } ?? previous.details
-                if self.steps.isEmpty { self.steps = previous.details }
-                self.progress(previous.answer,code:"local recap")
+            } else if self.turns.last != nil, ChatContext.asksAboutHistory(self.request) {
+                try await self.recap()
                 return
             }
-            self.progress("Reading your request…",code:"planning")
-            let proposal = try await DevicePlanner(engine:self.inference).plan(self.request,allowed:self.allowed)
-            try Task.checkCancellation()
-            self.context.remember(proposal,request:self.request)
-            self.record(proposal.preview)
-            self.expires = Date().addingTimeInterval(90)
-            try await self.execute(proposal)
+            let job = try await DevicePlanner(engine:self.inference).plan(self.request,allowed:self.allowed)
+            try await self.runJob(job)
         }
+    }
+
+    private func runSol() async throws {
+        let pending = pendingQuestion
+        pendingQuestion = nil
+        let plan:SolPlan
+        if let pending, let resumed = try await pending.resume(request,engine:SolRunner.shared,allowed:allowed) {
+            continued = true
+            record("Resumed the clarification with a fresh app check")
+            plan = resumed
+        } else {
+            plan = try await SolPlan.interpret(request,using:SolRunner.shared,allowed:allowed,previous:context)
+        }
+        if case .task(let task) = plan { try await runTask(task) }
+        else { try await use(plan) }
+    }
+
+    private func use(_ plan:SolPlan) async throws {
+        switch plan {
+        case .explore(let scope): try await inspect(scope)
+        case .tool(let tool): try await runTool(tool)
+        case .objective(let scope): try await pursue(scope,engine:SolRunner.shared)
+        case .history: try await recap()
+        case .job(let job):
+            if let trip = context.trip, !request.contains(trip.pickup), !request.contains(trip.dropoff) {
+                if case .compare(let next,_) = job { continued = next == trip }
+                if case .travel(let next,_) = job { continued = next == trip }
+                if case .route(let next) = job { continued = next == trip }
+            }
+            try await runJob(job)
+        case .ask(let query):
+            throw Clarification(pending:PendingQuestion(goal:request,question:query))
+        case .explain(let message):
+            context = ChatContext()
+            report(message,code:"no action",outcome:.blocked,source:"Phone capability check")
+        case .task, .finish: throw IntentGate.unsupported
+        }
+    }
+
+    // Native shortcuts and screen exploration return the same checked result.
+    // Only the original message can supply arguments on subsequent iterations.
+    private func runTask(_ initial:SolTask) async throws {
+        var task = initial
+        let deadline = ContinuousClock.now.advanced(by:.seconds(240))
+        var evidence = TaskEvidence()
+        var summaries = [String]()
+        var allSources = [WebHit]()
+        for _ in 0..<7 {
+            try Task.checkCancellation()
+            guard !cleanupUnconfirmed, ContinuousClock.now < deadline else { throw LiveIssue("The task expired.") }
+            let step = try await SolPlan.interpret(task.goal,using:SolRunner.shared,allowed:allowed,task:task)
+            if case .finish = step {
+                guard let last = task.results.last else { throw IntentGate.unsupported }
+                phoneResult = evidence.finishing(with:last)
+                sources = allSources
+                progress(summaries.joined(separator:"\n"),code:"combined results")
+                return
+            }
+            if case .ask(let query) = step {
+                throw Clarification(pending:PendingQuestion(goal:request,question:query))
+            }
+            try task.reserve(step)
+            phoneResult = nil
+            sources = []
+            try await use(step)
+            guard let checked = phoneResult else { throw IntentGate.unsupported }
+            task.accept(checked)
+            allSources += sources
+            summaries.append(status)
+            guard [.verified,.observed].contains(checked.outcome) else {
+                phoneResult = evidence.finishing(with:checked)
+                sources = allSources
+                return
+            }
+            evidence.record(checked)
+            completedTools.append(checked)
+        }
+        throw LiveIssue("I reached the tool limit before verifying the full request.")
+    }
+
+    private func runJob(_ job:Job) async throws {
+        try Task.checkCancellation()
+        context.remember(job,request:request)
+        record(job.preview)
+        expires = Date().addingTimeInterval(90)
+        try await execute(job)
+    }
+
+    private func runTool(_ tool:PhoneTool) async throws {
+        context = ChatContext()
+        switch tool {
+        case .open: record("Look up the requested app by its installed name")
+        case .note: record("Use the quoted text in a new Apple Note")
+        case .timer(let duration): record("Read the requested duration · " + duration.label)
+        case .photo: record("Check Camera for a single still photo")
+        case .web: record("Use the search phrase from this message")
+        }
+        try await performTool(tool)
+    }
+
+    private func recap() async throws {
+        guard let previous = turns.last else { throw LiveIssue("There’s no previous answer in this chat.") }
+        record("Review the previous answer and its tool results with " + activeEngine.title)
+        fareRows = previous.fares
+        sources = previous.sources
+        if activeEngine == .sol && !diagnostic {
+            historical = true
+            // Older archives have only the displayed text. Treat it strictly
+            // as a quotation from the chat, never as a new tool result.
+            phoneResult = previous.phoneResult ?? PhoneResult(.observed,[.init("Prior chat reply",previous.answer)])
+            steps = previous.details
+            progress(previous.answer,code:"local recap")
+            return
+        }
+        let summary = previous.details + previous.fares.map(\.evidence)
+        let rows = [previous.answer] + summary + previous.calls.suffix(6)
+        let evidence = Observation(app:.maps,rows:rows.map { ScreenNode(role:"history",text:$0,frame:.zero,enabled:false) })
+        let selection = try await readEvidence(request, from:evidence, source:"Previous task in ios-use")
+        try Task.checkCancellation()
+        steps = selection?.filter { $0 != previous.answer } ?? previous.details
+        if steps.isEmpty { steps = previous.details }
+        progress(previous.answer,code:"local recap")
     }
 
     func choose(_ place: Place) {
         guard !busy, allowed.contains(.maps), places.contains(where:{$0.id == place.id}) else { return }
+        pendingQuestion = nil
         request = "Open " + place.name + " in Maps"
         steps = []
         perform {
@@ -238,8 +423,1401 @@ final class LiveAgent: ObservableObject {
         }
     }
 
-    #if DEBUG
-    // No tools execute. Only fixed status categories leave the phone.
+    private struct Clarification: Error { let pending:PendingQuestion }
+    private struct UncertainInput: Error { let app:String }
+
+    private func perform(_ body: @escaping @MainActor () async throws -> Void) {
+        cleanupUnconfirmed = false
+        phoneResult = nil
+        historical = false
+        continued = false
+        completedTools = []
+        timerReceipt = nil
+        clockStartPending = false
+        sources = []
+        #if DEBUG
+        cleanupResults = []
+        #endif
+        activeID = UUID()
+        busy = true
+        calls = []
+        fareRows = []
+        question = request
+        answered = false
+        task = Task {
+            defer {
+                if cleanupUnconfirmed {
+                    status += " Couldn’t confirm that iOS ended automation. Quit ios-use before continuing."
+                }
+                #if DEBUG
+                testEngine = nil
+                if diagnostic {
+                    let path = URL.documentsDirectory.appending(path:"automation-check.txt")
+                    try? cleanupResults.joined(separator:" / ").write(to:path,atomically:true,encoding:.utf8)
+                }
+                #endif
+                let results = places.map { [$0.name,$0.address].filter { !$0.isEmpty }.joined(separator:" · ") }
+                turns.append(ChatTurn(id:activeID,question:question,calls:calls,answer:status,details:steps,
+                                      fares:fareRows,sources:sources,mapResults:results,date:.now,timer:timerReceipt,
+                                      phoneResult:activeEngine == .sol ? phoneResult : nil))
+                if !diagnostic { saveConversation() }
+                busy = false; diagnostic = false; readExisting = false; task = nil; search = nil; directions = nil
+            }
+            do {
+                await releasing?.value
+                try Task.checkCancellation()
+                try await body()
+            }
+            catch {
+                // A failed outer task must never present an intermediate tool
+                // success as the outcome of the entire request.
+                phoneResult = nil
+                if clockStartPending {
+                    report("Clock may have started a timer. I couldn’t verify the countdown. Check Clock before retrying.",
+                           code:"clock unverified",outcome:.unverified,source:"Clock",required:["Check Clock before retrying."])
+                } else if let input = error as? UncertainInput {
+                    let warning = "Check " + input.app + " before retrying."
+                    report("Input may have reached " + input.app + ". I couldn’t verify the effect. " + warning,
+                           code:"dispatch uncertain",outcome:.unverified,source:input.app,required:[warning])
+                } else if Task.isCancelled || error is CancellationError {
+                    progress("Stopped. An app already opened may stay open.",code:"cancelled")
+                } else if let ask = error as? Clarification {
+                    pendingQuestion = ask.pending
+                    report(ask.pending.question,code:"clarification",outcome:.needsInput,source:"Pending question")
+                } else if let issue = error as? LiveIssue {
+                    report(issue.message,code:"stopped • " + issue.message,outcome:.unverified,source:"Phone stopped")
+                } else {
+                    progress("The model could not complete that step. Try a shorter request.",code:"model unavailable")
+                }
+                if !completedTools.isEmpty {
+                    var earlier = TaskEvidence()
+                    for result in completedTools { earlier.record(result) }
+                    let failure = phoneResult ?? .init(.unverified,[.init("Interrupted task",status)])
+                    phoneResult = earlier.finishing(with:failure)
+                    let confirmed = completedTools.flatMap { $0.facts }.filter { $0.verification != .unverified }
+                    status = (confirmed.map(\.value) + [status]).joined(separator:"\n")
+                }
+            }
+            await writeFinalResponse()
+        }
+    }
+
+    private func execute(_ job: Job) async throws {
+        try Task.checkCancellation()
+        // An activation transition can briefly interrupt local planning.
+        // Do not reopen a backgrounded app or dispatch while inactive.
+        for _ in 0..<12 {
+            guard UIApplication.shared.applicationState == .inactive else { break }
+            try await Task.sleep(for:.milliseconds(150))
+        }
+        try Task.checkCancellation()
+        guard expires > Date() else { throw LiveIssue("The plan expired. Try again for fresh results.") }
+        guard Set(job.apps).isSubset(of:allowed) else { throw LiveIssue("The plan references an unsupported tool.") }
+        guard UIApplication.shared.applicationState == .active else {
+            throw LiveIssue("ios-use lost focus while planning. Try again with the chat open.")
+        }
+        switch job {
+        case .openApp(let title):
+            try await performTool(.open(title))
+        case .webSearch(let query):
+            try await performTool(.web(query))
+        case .places(let query,let open):
+            searchTerm = query
+            progress("Looking up “" + query + "”…",code:"search")
+            let lookup = MKLocalSearch(request:MKLocalSearch.Request(naturalLanguageQuery:query))
+            search = lookup
+            let response: MKLocalSearch.Response
+            do { response = try await lookup.start() }
+            catch { throw LiveIssue("Maps returned no usable matches. Check your connection or add a city.") }
+            try Task.checkCancellation()
+            let found = response.mapItems.filter { $0.name?.isEmpty == false }.prefix(8).map { Place(item:$0) }
+            guard !found.isEmpty else { throw LiveIssue("No results. Add a city or a more specific place name.") }
+            steps.append("Apple Maps returned \(found.count) result\(found.count == 1 ? "" : "s").")
+            places = found
+            expires = Date().addingTimeInterval(120)
+            let matches = found.map { PhoneResult.Fact("Apple Maps result",$0.name) }
+            guard open else {
+                phoneResult = PhoneResult(.observed,matches)
+                answered = true
+                progress("Choose a place to open it in Maps.",code:"search results")
+                return
+            }
+            let rows = found.map(\.name)
+            var index = PlaceDecision.directIndex(rows,query:query)
+            if index == nil, Set(rows).count == rows.count {
+                progress("Checking matches…",code:"ranking")
+                let choices = try? await AppleSelector().select(goal:request,menu:Menu(title:"Place names",choices:rows))
+                try Task.checkCancellation()
+                if let choices, choices.count == 1, choices[0] == 1,
+                   IntentGate.containsWord(query,in:rows[0]) { index = 0 }
+            }
+            guard let index else {
+                phoneResult = PhoneResult(.needsInput,[.init("Apple Maps","Ask which result to open.")] + matches)
+                progress("Several places could match. Pick one below.",code:"needs selection")
+                return
+            }
+            try await observe([.maps],place:found[index])
+        case .travel(let trip,let mode):
+            let seconds = try await estimate(trip,mode:mode)
+            answered = true
+            let estimate = "About \(Int(ceil(seconds/60))) min by \(mode.rawValue) • Apple Maps estimate for departure now."
+            phoneResult = .init(.verified,[.init("Apple Maps ETA",estimate,subject:mode.rawValue,route:trip)])
+            progress(estimate,code:"eta verified " + mode.rawValue)
+        case .route(let trip), .compare(let trip,_):
+            let pickup = try await resolve(trip.pickup, start:true)
+            let dropoff = try await resolve(trip.dropoff, start:false,origin:pickup)
+            try Task.checkCancellation()
+            guard expires > Date(), UIApplication.shared.applicationState == .active else { throw LiveIssue("The task expired.") }
+            let preview = RoutePreview(pickup:pickup, dropoff:dropoff)
+            steps.append(pickup.name + " → " + dropoff.name)
+            var catalog: PickupCatalog?
+            if (activeEngine == .sol || job.apps.contains(.lyft)), PickupCatalog.supports(pickup) {
+                record("Check Maps for named pickup points at the requested building")
+                catalog = try await PickupCatalog.lookup(at:pickup) { lookup in
+                    guard self.allowed.isSuperset(of:job.apps), self.expires > Date(),
+                          UIApplication.shared.applicationState == .active else {throw CancellationError()}
+                    self.search = lookup
+                }
+                try Task.checkCancellation()
+            }
+            try await observe(job.apps.filter(\.ride), place:nil, route:preview,catalog:catalog)
+        case .inspect(let apps):
+            try await observe(apps,place:nil)
+        }
+    }
+
+    private func pursue(_ scope:ObjectiveScope, engine:any ChatInference) async throws {
+        context = ChatContext()
+        var state = ObjectiveState(scope:scope)
+        var navigationTrace = ""
+        let start = Date()
+        defer { request = scope.goal }
+        for _ in 0..<8 {
+            request = scope.goal
+            answered = false
+            progress("Planning the next step…",code:"objective plan " + String(state.facts.count))
+            let proposed = try await state.propose(using:engine)
+            try Task.checkCancellation()
+            guard !cleanupUnconfirmed, ProcessInfo.processInfo.systemUptime < scope.deadline,
+                  UIApplication.shared.applicationState == .active else { throw LiveIssue("The task expired or lost focus.") }
+            if proposed == .finish, let final = state.answer {
+                record("Verified the required results before answering")
+                answered = true
+                let used = state.facts.keys.map(\.rawValue).sorted().joined(separator:" ")
+                phoneResult = PhoneResult(.verified,final.components(separatedBy:"\n").map { .init("Completed objective",$0) })
+                progress(final,code:"results objective " + used + navigationTrace)
+                return
+            }
+            guard case .use(let op) = proposed, state.available.contains(op) else {
+                throw LiveIssue("I couldn’t verify the full answer with the available tools.")
+            }
+            expires = Date().addingTimeInterval(90)
+            record(op.description)
+            progress("Checking the result…",code:"objective " + op.rawValue)
+            let value: ObjectiveValue
+            if let local = state.localResult(op,now:start) {
+                value = local
+            } else {
+                switch op {
+                case .travel:
+                    guard let mode = scope.mode,let trip = scope.route else { throw IntentGate.unsupported }
+                    value = .interval(try await estimate(trip,mode:mode))
+                case .web:
+                    guard let query = scope.webQuery else { throw IntentGate.unsupported }
+                    try await performTool(.web(query))
+                    guard answered else { throw LiveIssue("The search returned no verifiable answer.") }
+                    value = .text(status)
+                case .screen where scope.tabChange:
+                    #if targetEnvironment(simulator)
+                    throw LiveIssue("Switching tabs requires a physical iPhone.")
+                    #else
+                    let result = try await navigateTabs(goal:scope.goal,engine:engine)
+                    if result.recovered { navigationTrace += " recovered" }
+                    if result.visual { navigationTrace += " vision" }
+                    value = .text("Verified “" + result.label + "” in Clock.")
+                    #endif
+                case .weather,.screen:
+                    let app:PhoneApp = op == .weather ? .weather : .clock
+                    if op == .weather { request = scope.weatherQuestion }
+                    try await observe([app],place:nil)
+                    guard answered else { throw LiveIssue("I couldn’t verify the answer on the visible screen.") }
+                    value = .text(status)
+                default: throw IntentGate.unsupported
+                }
+            }
+            try Task.checkCancellation()
+            guard !cleanupUnconfirmed else { throw LiveIssue("I stopped before the next tool.") }
+            try state.accept(op,value)
+            record(op.rawValue + " · " + value.summary)
+        }
+        throw LiveIssue("I reached the step limit before verifying the answer.")
+    }
+
+    private func estimate(_ trip:RouteInput,mode:TravelMode) async throws -> TimeInterval {
+        let pickup = try await resolve(trip.pickup,start:true)
+        let end = try await resolve(trip.dropoff,start:false,origin:pickup)
+        try Task.checkCancellation()
+        guard expires > Date(), UIApplication.shared.applicationState == .active,
+              allowed.contains(.maps), pickup.latitude != end.latitude || pickup.longitude != end.longitude else {
+            throw LiveIssue("Check that the two endpoints are different and try again.")
+        }
+        let query = MKDirections.Request()
+        query.source = MKMapItem(location:CLLocation(latitude:pickup.latitude,longitude:pickup.longitude), address:nil)
+        query.destination = MKMapItem(location:CLLocation(latitude:end.latitude,longitude:end.longitude), address:nil)
+        switch mode {
+        case .transit: query.transportType = .transit
+        case .driving: query.transportType = .automobile
+        case .walking: query.transportType = .walking
+        }
+        query.departureDate = .now
+        let service = MKDirections(request:query)
+        directions = service
+        progress("Checking travel time in Maps…",code:"eta lookup")
+        let response: MKDirections.ETAResponse
+        do { response = try await service.calculateETA() }
+        catch { throw LiveIssue("Maps could not provide an estimate for that route and travel mode.") }
+        try Task.checkCancellation()
+        let seconds = response.expectedTravelTime
+        guard seconds > 0, seconds.isFinite, seconds < 864000, response.transportType == query.transportType else {
+            throw LiveIssue("Maps returned no matching travel time.")
+        }
+        steps.append(pickup.name + " → " + end.name)
+        return seconds
+    }
+
+    private func resolve(_ phrase: String, start: Bool, origin: MapPoint? = nil) async throws -> MapPoint {
+        try Task.checkCancellation()
+        let role = start ? "pickup" : "destination"
+        progress("Finding the " + role + "…",code:"resolving " + role)
+        func candidates(_ term:String) async throws -> [MapPoint] {
+            try Task.checkCancellation()
+            guard allowed.contains(.maps) else { throw CancellationError() }
+            let lookup = MKLocalSearch(request:MKLocalSearch.Request(naturalLanguageQuery:term))
+            search = lookup
+            let response: MKLocalSearch.Response
+            do { response = try await lookup.start() }
+            catch { throw LiveIssue("Maps could not find the " + role + ". Try a street address and city.") }
+            try Task.checkCancellation()
+            return response.mapItems.compactMap { item -> MapPoint? in
+                guard let name = item.name else { return nil }
+                let c = item.location.coordinate
+                return MapPoint(name:name,address:item.address?.fullAddress ?? "",latitude:c.latitude,longitude:c.longitude,isAirport:item.pointOfInterestCategory == .airport,city:item.addressRepresentations?.cityName)
+            }
+        }
+        let points = try await candidates(phrase)
+        var airports = [MapPoint]()
+        if let code = MapPoint.facilityCode(phrase) {
+            airports = try await candidates(code + " airport")
+        }
+        let direct = MapPoint.resolve(phrase,candidates:points,airports:airports)
+        let cityHint = origin?.city ?? memory.homeCity ?? ""
+        guard let result = direct ?? MapPoint.contextualMatch(phrase,candidates:points,city:cityHint) else {
+            throw LiveIssue("Which " + role + " do you mean? Add the exact name and city.")
+        }
+        if direct == nil {
+            let source = origin?.city == nil ? "home city from memory" : "pickup city"
+            record("Matched " + result.name + " using the " + source + " (" + cityHint + ").")
+        }
+        #if DEBUG
+        // The diagnostic uses the same resolver as the user. Its additional
+        // geographic check can only reject a match, never choose one.
+        if diagnostic {
+            let approved = testEngine != nil
+                ? (start ? result.isFerryBuilding : result.isSanFranciscoCityHall)
+                : start ? abs(result.latitude - 37.7955) < 0.003 && abs(result.longitude + 122.3935) < 0.003 && result.name.lowercased().hasPrefix("ferry building")
+                : phrase == "San Francisco City Hall" ? result.isSanFranciscoCityHall : phrase == "SFO Rental Car Center" ? result.isSFOTerminalCenter : abs(result.latitude - 37.62) < 0.04 && abs(result.longitude + 122.38) < 0.04 && result.name.lowercased().contains("san francisco international airport")
+            guard approved else { throw LiveIssue("The approved public " + role + " did not match.") }
+        }
+        #endif
+        return result
+    }
+
+    #if !targetEnvironment(simulator)
+    private func offMain<T>(_ work: @escaping () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos:.userInitiated).async { continuation.resume(returning:work()) }
+        }
+    }
+    #endif
+
+    private func readEvidence(_ goal:String, from page:Observation, source:String? = nil) async throws -> [String]? {
+        do { return try await ScreenReader(engine:inference,offlineHints:activeEngine != .sol).answer(goal,from:page,source:source) }
+        catch {
+            if activeEngine == .sol { throw error }
+            return nil
+        }
+    }
+
+    private func performTool(_ tool: PhoneTool, probe: Bool = false) async throws {
+        if case .timer(let duration) = tool {
+            progress("Starting a timer with iOS…",code:"request timer")
+            let receipt = try await PhoneTimer.start(duration,id:activeID)
+            timerReceipt = receipt
+            #if DEBUG
+            if diagnostic && CommandLine.arguments.contains("--test-countdown-and-cancel") {
+                try PhoneTimer.cancel(receipt.id)
+                answered = true
+                progress("Verified the timer and cancelled it.",code:"results timer verified and cancelled " + String(receipt.seconds))
+                return
+            }
+            #endif
+            record("Verified the timer ID and countdown duration with iOS")
+            answered = true
+            report("Started a timer for " + duration.label + ".",code:"results timer verified",
+                   outcome:.verified,source:"iOS timer",required:[duration.label])
+            return
+        }
+        if case .web(let query) = tool {
+            progress("Searching the web with " + WebLookup.provider + "…",code:"web lookup")
+            let hits: [WebHit]
+            do { hits = try await WebLookup.search(query) }
+            catch {
+                try Task.checkCancellation()
+                throw LiveIssue((error as? WebLookup.Failure)?.errorDescription ?? "Web search failed. Check your connection and try again.")
+            }
+            try Task.checkCancellation()
+            sources = hits
+            record("Found " + String(hits.count) + " web sources. Review excerpts with " + activeEngine.title)
+            let rows = hits.map { ScreenNode(role:"web excerpt",text:$0.snippet,frame:.zero,enabled:true) }
+            let evidence = Observation(app:.maps,rows:rows)
+            let selection = try await readEvidence(query, from:evidence, source:"Web search results")
+            try Task.checkCancellation()
+            if let excerpt = selection?.first, let index = hits.firstIndex(where:{ $0.snippet == excerpt }) {
+                sources.insert(sources.remove(at:index),at:0)
+                answered = true
+                phoneResult = PhoneResult(.observed,[.init(hits[index].url.host ?? "Web excerpt",excerpt)])
+                progress("From " + (sources.first?.url.host ?? "the web") + " · “" + excerpt + "”",code:"results web evidence")
+            } else {
+                report("I found these sources but couldn’t verify a direct answer.",code:"results web links",outcome:.unverified,source:"Web search")
+            }
+            return
+        }
+        #if targetEnvironment(simulator)
+        throw LiveIssue("Opening another app requires a physical iPhone.")
+        #else
+        let catalog = try InstalledApp.catalog()
+        let target: InstalledApp
+        switch tool {
+        case .open(let title): target = try InstalledApp.resolve(title,in:catalog)
+        case .note, .photo:
+            let id = tool == .photo ? "com.apple.camera" : "com.apple.mobilenotes"
+            guard let found = catalog.first(where:{ $0.bundle == id }) else { throw LiveIssue("That Apple app is unavailable.") }
+            target = found
+        case .timer, .web: return
+        }
+        try await withIndexedApp(target) { reader in
+            if !probe, case .open = tool {
+                answered = true
+                report("Opened " + target.name + ".",code:"results opened",outcome:.verified,source:"App launch",required:[target.name])
+                return
+            }
+            try await Task.sleep(for:.milliseconds(900))
+            try Task.checkCancellation()
+            let body: String?
+            if case .note(let literal) = tool { body = literal } else { body = nil }
+            record(probe ? "Check controls only" : body == nil ? "Check Photo mode and press the shutter once" : "Check New Note and verify a blank editor before typing")
+            let result = await offMain { reader.createInOpenedApp(body,preview:probe) }
+            if probe || result == "verified" { _ = await offMain { reader.returnToReader() } }
+            if probe {
+                progress("Checked controls.",code:"results " + result)
+            } else if result == "verified" {
+                answered = true
+                report("Created a new note and verified the text in Notes.",code:"results verified note",outcome:.verified,source:"Apple Notes")
+            } else if result == "shutter" {
+                answered = true
+                report("Pressed the shutter once. Check Camera to verify the photo was saved.",
+                       code:"results shutter",outcome:.partial,source:"Camera shutter only",
+                       required:["Check Camera to verify the photo was saved."])
+            } else if result == "uncertain" || result.hasPrefix("typed ") {
+                throw LiveIssue("I couldn’t verify the result in " + target.name + ". Check the app before retrying (" + result + ").")
+            } else {
+                let hint = body == nil ? "Use Photo mode with the phone upright." : "Return to a private Notes folder and close the keyboard."
+                throw LiveIssue("Stopped in " + target.name + " (" + result + "). " + hint)
+            }
+        }
+        #endif
+    }
+
+    private func inspect(_ scope:GeneralRequest) async throws {
+        guard activeEngine == .sol, !diagnostic else { throw IntentGate.unsupported }
+        context = ChatContext()
+        #if targetEnvironment(simulator)
+        throw LiveIssue("Inspecting another app requires a physical iPhone.")
+        #else
+        guard SolSession.connected else { throw SolSession.signIn }
+        try await confirm(scope)
+        let visual = try screenSharing()
+        try await self.withIndexedApp(scope.app,extended:scope.effect != .browse) { reader in
+            do {
+                guard await self.offMain({ reader.configureInteraction(scope.effect.inputs) }) else { throw IntentGate.unsupported }
+                try await self.explore(scope,reader:reader,visual:visual)
+            } catch {
+                _ = await self.offMain { reader.returnToReader() }
+                throw error
+            }
+            _ = await self.offMain { reader.returnToReader() }
+        }
+        #endif
+    }
+
+    #if !targetEnvironment(simulator)
+    private func withIndexedApp(_ target:InstalledApp, extended:Bool = false, work:(Session) async throws -> Void) async throws {
+        guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Return to ios-use before starting.") }
+        record("Matched " + target.name + " on this iPhone")
+        try await withSession { reader in
+            progress("Requesting iOS automation…",code:"authorizing")
+            let auth = await offMain { extended ? reader.beginGuidedPreview() : reader.begin() }
+            guard auth.isEmpty else { throw LiveIssue(auth) }
+            try await Task.sleep(for:.milliseconds(350))
+            for _ in 0..<12 where UIApplication.shared.applicationState == .inactive {
+                try await Task.sleep(for:.milliseconds(150))
+            }
+            try Task.checkCancellation()
+            guard UIApplication.shared.applicationState == .active, !reader.cancelled else { throw CancellationError() }
+            progress("Opening " + target.name + "…",code:"opening app")
+            let status = await offMain { reader.openIndexed(target.bundle,title:target.name) }
+            guard status == "opened" else { throw LiveIssue("Couldn’t verify that the app opened (" + status + ").") }
+            record("Verified " + target.name + " is in front")
+            try await work(reader)
+        }
+    }
+
+    private struct NavigationResult {
+        var excerpts = [String]()
+        var observation:PhoneResult?
+        var countdown:ClockCountdown?
+        var locationPicker = false
+        var amount:String?
+        var evidence:(reading:RideReading,site:PickupCatalog.Match?)?
+        var trace = [String]()
+    }
+
+    private func explore(_ scope:GeneralRequest,reader:Session,visual:Bool = false) async throws {
+        try await Task.sleep(for:.milliseconds(850))
+        let result = try await navigate(scope, reader:reader, visual:visual)
+        if case .clockTimer(let timer) = scope.effect {
+            guard let reading = result.countdown else { throw LiveIssue("I couldn’t verify the timer controls. I didn’t press Start.") }
+            answered = true
+            report("Started a timer for " + timer.label + " in Clock. Verified the countdown at " + reading.excerpt + ".",
+                   code:"clock timer verified",outcome:.verified,source:"Clock",required:[timer.label])
+            return
+        }
+        guard !result.excerpts.isEmpty else { throw LiveIssue("I couldn’t verify an answer with the available controls.") }
+        answered = true
+        let evidence: String
+        if let observation = result.observation, observation.outcome == .partial {
+            evidence = observation.facts.map(\.value).joined(separator:" ")
+        } else {
+            evidence = "From " + scope.app.name + " · “" + result.excerpts.joined(separator:"” · “") + "”"
+        }
+        phoneResult = result.observation
+        progress(evidence,code:"screen excerpts")
+    }
+
+    // Only evidence and task-bound inputs vary. Every app follows the same
+    // observe, propose, revalidate and dispatch loop, with or without images.
+    private func navigate(_ scope:GeneralRequest,reader:Session,visual:Bool,
+                          preview:PhoneApp? = nil, route:RoutePreview? = nil,
+                          catalog:PickupCatalog? = nil) async throws -> NavigationResult {
+        let app = scope.app
+        let isFare = preview != nil
+        var result = NavigationResult()
+        let provider = PhoneApp.allCases.first { $0.bundle == app.bundle }
+        let appNote = provider.flatMap { AppKnowledge.note(for:$0) }
+        var planner = GeneralAgent(goal:scope.goal,app:app.name,preview:isFare,hasImage:visual,appNote:appNote,effect:scope.effect)
+        let extended = isFare || scope.effect != .browse
+        let deadline = ContinuousClock.now.advanced(by:.seconds(extended ? 83 : 33))
+        func check() throws {
+            try Task.checkCancellation()
+            guard !reader.cancelled, ContinuousClock.now < deadline else { throw CancellationError() }
+            if let preview {
+                guard preview.ride, app.bundle == preview.bundle, expires > Date(),
+                      allowed.isSuperset(of:[preview,.maps]) else { throw CancellationError() }
+            }
+        }
+        try check()
+        if let route {
+            let status = await offMain { reader.observe(app.bundle,name:route.pickup.name,query:route.dropoff.name) }
+            guard isFare, status.hasPrefix("preview.") || status.hasPrefix("bound:"),
+                  await offMain({ reader.startPreview(app.bundle,route:route.previewFields) }) else {
+                throw LiveIssue("Couldn’t verify the foreground ride app. I stopped.")
+            }
+        }
+        var unstable = 0
+        var beforeDispatch:AgentPage?
+        for _ in 0..<(planner.limit + 4) {
+            try check()
+            var raw = await offMain { reader.readIndexed(app.bundle) }
+            for _ in 0..<3 where raw["error"] as? String == "transition" {
+                try await Task.sleep(for:.milliseconds(350))
+                try check()
+                raw = await offMain { reader.readIndexed(app.bundle) }
+            }
+            guard var page = AgentPage(app:app.name,snapshot:raw,preview:isFare) else {
+                throw LiveIssue("I couldn’t safely read the visible screen in " + app.name + ".")
+            }
+            #if DEBUG
+            if diagnostic && !isFare {
+                let labels = Set((1...60).map { "Trail \($0) · Elevation \($0 * 11) m" } + ["Scroll up","Scroll down"])
+                guard app.bundle == Bundle.main.bundleIdentifier, !visual,
+                      page.rows.contains(where:{ !$0.isScroll && labels.contains($0.text) }) else {
+                    throw LiveIssue("Missing fictional entries.")
+                }
+                page = AgentPage(app:app.name,rows:page.rows.map {
+                    labels.contains($0.text) ? $0 : AgentRow("",enabled:false)
+                })
+            }
+            #endif
+            try check()
+            if let prior = beforeDispatch {
+                if page == prior { planner.record(.noEffect) }
+                beforeDispatch = nil
+            }
+            result.locationPicker = raw["locationPicker"] as? Bool == true
+            let engine:any ChatInference
+            if visual {
+                guard activeEngine == .sol, shareScreens else { throw CancellationError() }
+                guard let frame = await offMain({ reader.fullScreen(app.bundle) }) else {
+                    unstable += 1
+                    if unstable >= 4 { result.trace.append("unstable frame"); break }
+                    try await Task.sleep(for:.milliseconds(450))
+                    continue
+                }
+                engine = SolScreen(image:frame,preview:isFare)
+            } else if !isFare {
+                engine = SolRunner.shared
+            } else {
+                engine = inference ?? AppleNavigation()
+            }
+            unstable = 0
+            try check()
+            progress("Checking " + app.name + "…",code:app.name + " preview " + result.trace.joined(separator:" "))
+            let step:AgentStep
+            do {
+                step = try await planner.decide(page,using:engine)
+            } catch {
+                try check()
+                guard isFare else { throw error }
+                result.trace.append("model unavailable")
+                break
+            }
+            try check()
+            switch step {
+            case .bind(let index,let grant):
+                let status = await offMain { reader.bindInteraction(grant.input,row:index,bundle:app.bundle) }
+                if status == "bound" {
+                    planner.didBind(grant)
+                    record("Matched an approved value to a fresh control in " + app.name)
+                } else {
+                    planner.record(ToolOutcome(driver:status))
+                }
+                continue
+            case .capture(let ids):
+                let fresh = await offMain { reader.readIndexed(app.bundle) }
+                try check()
+                guard (raw as NSDictionary).isEqual(to:fresh) else { planner.record(.stale); continue }
+                planner.didCapture(page,citing:ids)
+                record("Rechecked supporting evidence in " + app.name)
+                continue
+            case .wait:
+                result.trace.append("wait")
+                try await Task.sleep(for:.milliseconds(850))
+            case .navigate(let index):
+                // Session consumes the original observation and rechecks the
+                // entire native page twice, including the hit under the target.
+                let kind = page.rows[index].navigation ?? "blocked"
+                if kind == "startTimer" { clockStartPending = true }
+                let outcome = ToolOutcome(driver:await offMain { reader.navigateIndexed(app.bundle,row:index) })
+                planner.record(outcome)
+                result.trace.append(kind + " " + outcome.rawValue)
+                switch outcome {
+                case .stale,.denied,.blocked:
+                    if kind == "startTimer" { clockStartPending = false }
+                    record("No input sent in " + app.name + " · " + outcome.rawValue)
+                    continue
+                case .noEffect: continue
+                case .sent,.verified,.uncertain: break
+                }
+                if kind == "startTimer" {
+                    guard case .clockTimer(let timer) = scope.effect, provider == .clock else {
+                        throw IntentGate.unsupported
+                    }
+                    let start = ProcessInfo.processInfo.systemUptime
+                    func sample() async throws -> (ClockCountdown,TimeInterval) {
+                        try check()
+                        let snapshot = await offMain { reader.readIndexed(app.bundle) }
+                        try check()
+                        guard let page = AgentPage(app:app.name,snapshot:snapshot), let reading = ClockCountdown(page)
+                        else { throw IntentGate.unsupported }
+                        return (reading,ProcessInfo.processInfo.systemUptime-start)
+                    }
+                    try await Task.sleep(for:.milliseconds(850))
+                    let first = try await sample()
+                    try await Task.sleep(for:.milliseconds(1250))
+                    let second = try await sample()
+                    guard second.0.verifies(timer,after:first.0,firstElapsed:first.1,elapsed:second.1) else {
+                        throw IntentGate.unsupported
+                    }
+                    clockStartPending = false
+                    record("Verified the requested duration and a decreasing countdown in Clock")
+                    result.countdown = second.0
+                    return result
+                }
+                let locationOnly = page.rows[index].locationOnly
+                if outcome == .uncertain {
+                    // No further dispatch, even if the screen looks unchanged.
+                    try await Task.sleep(for:.milliseconds(900))
+                    let first = await offMain { reader.readIndexed(app.bundle) }
+                    try check()
+                    let second = await offMain { reader.readIndexed(app.bundle) }
+                    if (first as NSDictionary).isEqual(to:second), let current = AgentPage(app:app.name,snapshot:second),
+                       let id = planner.verifiedEffect(of:page.rows[index],on:current) {
+                        result.excerpts = [current.rows[id].text]
+                        result.observation = PhoneResult(.partial,[.init(app.name,"The input outcome was uncertain. No further action was taken."),
+                            .init(app.name,current.rows[id].text,verification:.observed)],required:["No further action was taken."])
+                        return result
+                    }
+                    throw UncertainInput(app:app.name)
+                }
+                beforeDispatch = page
+                planner.didSend(page.rows[index])
+                switch kind {
+                case "scrollDown": record("Scrolled down")
+                case "scrollUp": record("Scrolled up")
+                case "swipeLeft","swipeRight": record(page.rows[index].text)
+                case "adjust": record("Verified the new picker value in " + app.name)
+                case "clearField": record("Cleared the previous text in " + app.name)
+                case "type":
+                    record("Sent the approved text to " + app.name)
+                case "tap" where page.rows[index].binding == "result":
+                    record("Selected the exact search result in " + app.name)
+                case "tap" where page.rows[index].binding == "target":
+                    record("Tapped the approved control in " + app.name)
+                case "focus": record("Focused a field in " + app.name)
+                case "back": record("Went back in " + app.name)
+                case "tab": record("Switched tabs in " + app.name)
+                default: record(locationOnly ? "Selected the pickup spot for a preview in " + app.name : "Tapped a verified control in " + app.name)
+                }
+                try await Task.sleep(for:.milliseconds(kind == "type" || kind == "back" ? 1700 : 900))
+            case .finish(let ids):
+                let fresh = await offMain { reader.readIndexed(app.bundle) }
+                try check()
+                if let route, let preview, let price = planner.fare {
+                    guard let second = AgentPage(app:app.name,snapshot:fresh,preview:true) else {
+                        throw LiveIssue("I couldn’t recheck the foreground screen.")
+                    }
+                    result.amount = price
+                    result.trace.append(visual ? "visual fare" : "text fare")
+                    func evidence(_ page:AgentPage) -> (reading:RideReading,site:PickupCatalog.Match?)? {
+                        RideReading.preview(rows:page.rows,route:route,product:preview.standardProduct,
+                                            singleProduct:preview.singleProduct,amount:price,catalog:catalog)
+                    }
+                    if let first = evidence(page), let next = evidence(second), first.site?.label == next.site?.label {
+                        result.evidence = next
+                        result.trace.append("shared evidence")
+                    }
+                } else {
+                    guard !isFare, let current = AgentPage(app:app.name,snapshot:fresh) else { throw IntentGate.unsupported }
+                    if (raw as NSDictionary).isEqual(to:fresh) {
+                        result.excerpts = ids.map { page.rows[$0].text }
+                        guard scope.constraints.allSatisfy({ constraint in
+                            result.excerpts.contains { IntentGate.containsWord(constraint,in:$0) }
+                        }) else {
+                            planner.record(.blocked,reason:"The cited evidence must include " + scope.constraints.joined(separator:", "))
+                            continue
+                        }
+                        result.observation = planner.observation(current,citing:ids)
+                    } else if provider == .clock, let before = ClockCountdown(page), let after = ClockCountdown(current),
+                              before.seconds > after.seconds, before.seconds - after.seconds < 35,
+                              ids.contains(where:{ page.rows[$0].text == before.excerpt }) {
+                        result.excerpts = [after.excerpt,"Pause"]
+                        result.observation = .init(.observed,[.init("Clock","Running countdown at " + after.excerpt + " with Pause visible.")])
+                    } else {
+                        planner.record(.stale)
+                        continue
+                    }
+                }
+                return result
+            case .ask, .stop:
+                if !isFare, case .ask(let question) = step {
+                    let approved:[String]
+                    if case .task(let policy) = scope.effect { approved = policy.sources } else { approved = [] }
+                    throw Clarification(pending:PendingQuestion(goal:scope.goal,question:question,app:app,
+                                                                consumed:scope.priorInputs.union(planner.consumed),approved:approved))
+                }
+                result.trace.append(planner.rejected ? "rejected" : step == .stop ? "stop" : "ask")
+                return result
+            }
+        }
+        return result
+    }
+    #endif
+
+    private func observe(_ apps: [PhoneApp], place: Place?, route: RoutePreview? = nil,catalog:PickupCatalog? = nil) async throws {
+        guard UIApplication.shared.applicationState == .active, Set(apps).isSubset(of:allowed) else {
+            throw LiveIssue("Return to ios-use to start a new task.")
+        }
+        try Task.checkCancellation()
+        #if targetEnvironment(simulator)
+        throw LiveIssue("Opening and verifying other apps requires a physical iPhone.")
+        #else
+        var visual = false
+        if route != nil, activeEngine == .sol, !diagnostic {
+            visual = try screenSharing()
+        }
+        try await withSession { reader in
+            reader.pickupLabels = catalog?.entries.map(\.label) ?? []
+            try await inspectApps(apps,place:place,route:route,catalog:catalog,reader:reader,visual:visual)
+        }
+        #endif
+    }
+
+    #if !targetEnvironment(simulator)
+    private func navigateTabs(goal:String,engine:any ChatInference) async throws -> (label:String,recovered:Bool,visual:Bool) {
+        var move = TabNavigation(goal:goal)
+        let bundle = PhoneApp.clock.bundle
+        let localVision = engine as? QwenRunner
+        let canSee = await localVision?.visionAvailable() == true
+        var simulateMiss = false
+        #if DEBUG
+        simulateMiss = diagnostic && CommandLine.arguments.contains("--check-clock-recovery")
+        #endif
+        func snapshot(_ reader:Session) async throws -> [ObservedTab] {
+            try Task.checkCancellation()
+            guard !reader.cancelled else { throw CancellationError() }
+            let raw = await offMain { reader.readPage(bundle) }
+            #if DEBUG
+            if diagnostic {
+                let rows = (raw["rows"] as? [[String:Any]] ?? []).filter { $0["role"] as? String == "tab" }
+                let flags = rows.compactMap { $0["selected"] as? Bool }
+                let stats = [rows.count,flags.count,flags.filter{$0}.count].map(String.init).joined(separator:"/")
+                if flags.filter({$0}).count != 1 {
+                    throw LiveIssue("Couldn’t verify Clock selection (" + stats + ").")
+                }
+            }
+            #endif
+            let first = try TabNavigation.read(raw)
+            try await Task.sleep(for:.milliseconds(230))
+            let tabs = try TabNavigation.read(await offMain { reader.readPage(bundle) })
+            guard tabs == first else { throw LiveIssue("The tab bar changed during verification.") }
+            return tabs
+        }
+        var reference:[ObservedTab]?
+        var pending:String?
+        var visual = false
+        for _ in 0..<2 {
+            var crop:Data?
+            try await withSession { reader in
+                progress("Requesting Clock access…",code:"tab begin")
+                let auth = await offMain { reader.begin() }
+                guard auth.isEmpty else { throw LiveIssue(auth) }
+                try await Task.sleep(for:.milliseconds(450))
+                guard UIApplication.shared.applicationState == .active, !reader.cancelled,
+                      await offMain({ reader.launchReader(bundle) }) else { throw LiveIssue("Couldn’t open Clock.") }
+                try await Task.sleep(for:.milliseconds(950))
+                do {
+                    for _ in 0..<3 {
+                        let tabs = try await snapshot(reader)
+                        try move.observe(tabs)
+                        if move.verified {
+                            record("Confirmed the selected tab on two fresh reads")
+                            break
+                        }
+                        let title:String
+                        if let planned = pending {
+                            guard tabs == reference else { throw LiveIssue("Clock changed during image review. I stopped.") }
+                            title = planned
+                            pending = nil
+                        } else {
+                            guard move.attempts < 2 else { throw LiveIssue("Clock didn’t change tabs after two attempts.") }
+                            if move.attempts > 0 {
+                                record("The selection hadn’t changed. Rechecking the controls before retrying.")
+                                if canSee {
+                                    let area = tabs.reduce(CGRect.null) { $0.union($1.frame) }
+                                    crop = await offMain { reader.screenCrop(bundle,rect:area) }
+                                    if crop != nil { reference = tabs; break }
+                                }
+                            }
+                            progress("Checking the tab bar…",code:"tab labels " + String(move.attempts))
+                            let (instructions,input) = try move.prompt(tabs)
+                            let data = try await engine.reply(.evidence,instructions:instructions,input:input)
+                            title = try move.validate(data,tabs:tabs)
+                        }
+                        try Task.checkCancellation()
+                        guard !reader.cancelled, try await snapshot(reader) == tabs else { throw LiveIssue("Clock changed before the selection. I stopped.") }
+                        if simulateMiss && move.attempts == 1 {
+                            record("Test only · Withheld the first tap")
+                            continue
+                        }
+                        progress("Choosing “" + title + "”…",code:"tab dispatch " + String(move.attempts))
+                        let outcome = await offMain { reader.selectTab(bundle,title:title) }
+                        guard outcome == "sent" else { throw LiveIssue("Clock declined the tab change ("+outcome+").") }
+                        try await Task.sleep(for:.milliseconds(650))
+                    }
+                } catch {
+                    _ = await offMain { reader.returnToReader() }
+                    throw error
+                }
+                _ = await offMain { reader.returnToReader() }
+                for _ in 0..<14 where UIApplication.shared.applicationState != .active {
+                    try await Task.sleep(for:.milliseconds(150))
+                }
+            }
+            guard !cleanupUnconfirmed else { throw LiveIssue("I couldn’t confirm session closure.") }
+            if move.verified,let title=move.target { return (title,move.attempts == 2,visual) }
+            // Image inference can take longer than a UI testing session. Keep
+            // control disconnected and compare the entire tab strip on return.
+            guard let localVision,let bytes=crop,let tabs=reference,UIApplication.shared.applicationState == .active else { break }
+            progress("Reviewing the tab strip locally…",code:"tab vision")
+            record("Qwen vision · Review the tab strip and accessibility labels on device")
+            let (instructions,input) = try move.prompt(tabs)
+            let data = try await localVision.reply(.evidence,instructions:instructions,input:input,image:bytes)
+            try Task.checkCancellation()
+            pending = try move.validate(data,tabs:tabs)
+            visual = true
+            guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Return to ios-use before continuing.") }
+        }
+        throw LiveIssue("The selected tab could not be verified.")
+    }
+
+    private func withSession(_ work: (Session) async throws -> Void) async throws {
+        let reader = Session()
+        session = reader
+        let token = UIApplication.shared.beginBackgroundTask(withName:"ios-use · Check visible apps") { reader.cancelled = true }
+        let lock = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object:nil,queue:.main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cancel() }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(lock)
+            if token != .invalid { UIApplication.shared.endBackgroundTask(token) }
+        }
+        do {
+            try await work(reader)
+        } catch {
+            await closeSession(reader)
+            throw error
+        }
+        await closeSession(reader)
+    }
+
+    private func closeSession(_ reader:Session) async {
+        guard session === reader else { return }
+        session = nil
+        let closed = await offMain { reader.finish() }
+        if !closed { cleanupUnconfirmed = true }
+        if closed && (reader.cleanupStatus == "session invalidated" || reader.cleanupStatus == "disabled") { record("Closed the iOS automation session.") }
+        #if DEBUG
+        if diagnostic {
+            cleanupResults.append(reader.cleanupStatus)
+            let path = URL.documentsDirectory.appending(path:"automation-check.txt")
+            try? cleanupResults.joined(separator:" / ").write(to:path,atomically:true,encoding:.utf8)
+        }
+        #endif
+    }
+
+    #endif
+}
+
+// Provider-specific preview checks and fallback readers.
+#if !targetEnvironment(simulator)
+extension LiveAgent {
+    private func inspectApps(_ apps:[PhoneApp],place:Place?,route:RoutePreview?,catalog:PickupCatalog?,reader:Session,visual:Bool) async throws {
+        progress("ios-use is requesting automation access…",code:"authorizing")
+        let threeProviders = route != nil && apps.count == 3
+        // Live diagnostics never opt into sending screen content to a model.
+        let guided = route != nil && !readExisting && !(diagnostic && activeEngine == .sol)
+        let auth = await offMain { guided ? reader.beginGuidedPreview() : reader.beginComparison(threeProviders) }
+        guard auth.isEmpty else { throw LiveIssue(auth) }
+        try await Task.sleep(for:.milliseconds(350))
+        // iOS may briefly deactivate the app for the automation notice.
+        for _ in 0..<12 where UIApplication.shared.applicationState == .inactive && !reader.cancelled {
+            try await Task.sleep(for:.milliseconds(150))
+        }
+        guard !reader.cancelled, UIApplication.shared.applicationState == .active else { throw LiveIssue("ios-use lost focus before launch.") }
+        var pages = [Observation]()
+        var last = ""
+        var samples = [FareSample]()
+        var codes = [String]()
+        // Start with apps needing interactive search so prefills stay fresh.
+        let order = try guided ? apps.sorted { lhs,rhs in
+            try route?.prefill(lhs) == nil && route?.prefill(rhs) != nil
+        } : apps
+        for app in order {
+            try Task.checkCancellation()
+            guard allowed.contains(app), !reader.cancelled else { throw CancellationError() }
+            progress("Opening " + app.rawValue + "…",code:"opening " + app.rawValue)
+            if !readExisting, let url = try route?.prefill(app) {
+                guard expires > Date(), allowed.contains(.maps),
+                      UIApplication.shared.applicationState == .active else { throw LiveIssue("The route expired.") }
+                try Task.checkCancellation()
+                if !(await UIApplication.shared.open(url, options:[.universalLinksOnly:true])) {
+                    guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Unexpected app change.") }
+                    if guided, await offMain({ reader.launchReader(app.bundle) }) {
+                        record("Opened the app without a route link")
+                    } else {
+                        fareRows.append(FareRow(provider:app,amount:nil,verified:false,note:"Route link unavailable",observed:.now))
+                        codes.append(app.rawValue + " link rejected")
+                        continue
+                    }
+                }
+            } else if let place {
+                guard app == .maps, expires > Date(), UIApplication.shared.applicationState == .active else { throw LiveIssue("Refresh your search.") }
+                guard place.item.openInMaps(launchOptions: nil) else { throw LiveIssue("Apple Maps could not open the place.") }
+            } else {
+                let opened = await offMain { reader.launchReader(app.bundle) }
+                guard opened else { throw LiveIssue("Could not open the approved app. Check that it is installed and the phone is unlocked.") }
+            }
+            record("Opened " + app.rawValue + ".")
+            progress("Checking the screen…", code:"observing " + app.rawValue)
+            try await Task.sleep(for:.milliseconds(route == nil ? 1100 : 2000))
+            if place == nil && route == nil && !readExisting && !app.ride {
+                var previous: Observation?
+                var stable: Observation?
+                for attempt in 1...4 {
+                    try Task.checkCancellation()
+                    guard !reader.cancelled else { throw CancellationError() }
+                    record("Read " + app.rawValue + " • observation " + String(attempt))
+                    let raw = await offMain { reader.readPage(app.bundle) }
+                    if raw["error"] != nil {
+                        let message = "Could not read " + app.rawValue + " safely."
+                        report(message,code:"stopped " + app.rawValue + " " + (["focus","complex","unreadable","prompt"].first { $0 == raw["error"] as? String } ?? "other"),outcome:.unverified,source:app.rawValue)
+                        return
+                    }
+                    let page = try Observation(app:app,raw:raw)
+                    if let previous {
+                        let common = try previous.stable(with:page)
+                        if !common.evidence.isEmpty {
+                            stable = common
+                            break
+                        }
+                    }
+                    previous = page
+                    if attempt < 4 { try await Task.sleep(for:.milliseconds(450)) }
+                }
+                guard let stable else { throw LiveIssue("No stable screen text was available.") }
+                pages.append(stable)
+                continue
+            }
+            var preview:NavigationResult?
+            if guided, let route {
+                let goal = """
+                Preview the current \(app.fareTitle) estimate. Pickup: \(route.pickup.name), \(route.pickup.address).
+                Destination: \(route.dropoff.name), \(route.dropoff.address). Search only for those two places.
+                Same-building pickup names checked in Maps: \(catalog?.entries.map(\.label).joined(separator:", ") ?? "").
+                """
+                let scope = GeneralRequest(app:InstalledApp(name:app.rawValue,bundle:app.bundle),goal:goal)
+                do {
+                    preview = try await navigate(scope,reader:reader,visual:visual,preview:app,route:route,catalog:catalog)
+                } catch {
+                    _ = await offMain { reader.returnToReader() }
+                    throw error
+                }
+                codes += preview?.trace ?? []
+            }
+            var feedback = Feedback()
+            let checkRoute = route != nil
+            let name = route?.pickup.name ?? place?.name ?? ""
+            let query = route?.dropoff.name ?? searchTerm
+            while feedback.result == .wait {
+                try Task.checkCancellation()
+                guard !reader.cancelled else { throw CancellationError() }
+                record("Read " + app.rawValue + " • observation " + String(feedback.attempts + 1))
+                last = await offMain { reader.observe(app.bundle,name:name,query:query) }
+                try Task.checkCancellation()
+                if feedback.accept(last,confirmingPlace:place != nil,checkingRoute:checkRoute,visualFallback:app == .lyft) == .wait {
+                    try await Task.sleep(for:.milliseconds(checkRoute ? 560 : 450))
+                }
+            }
+            guard feedback.result != .stop else {
+                let message = last == "prompt" ? "An alert or sign-in needs your attention." :
+                    (last == "focus" ? "The expected app was not the only foreground app." : "The screen could not be verified.")
+                report(message,code:codes.joined(separator:" / ") + " stopped " + app.rawValue + " " + last,outcome:.unverified,source:app.rawValue)
+                return
+            }
+            if checkRoute {
+                var reading = RideReading(last,feedback:feedback)
+                var site: PickupCatalog.Match?
+                codes.append(app.rawValue + " " + reading.category)
+                var visualDestination = false
+                var visualAmount: String?
+                if let evidence = preview?.evidence, !reading.matched, reading.amount == nil || reading.amount == evidence.reading.amount {
+                    reading = evidence.reading
+                    site = evidence.site
+                }
+                if !reading.matched && (diagnostic || app == .lyft) {
+                    progress("Checking the visible route locally…",code:codes.joined(separator:" / ") + " vision start")
+                    var previous: String?
+                    for index in 0..<(app == .lyft ? 4 : 1) {
+                        if index > 0 {
+                            try await Task.sleep(for:.milliseconds(360))
+                            record("Recheck visible route and standard fare • frame " + String(index+1))
+                        }
+                        try Task.checkCancellation()
+                        guard !reader.cancelled else { throw CancellationError() }
+                        let frame = await offMain { reader.visualCheck(app.bundle,pickup:name,dropoff:query) }
+                        let parts = frame.components(separatedBy:"|")
+                        if index == 0 { codes.append(parts[0].replacingOccurrences(of:"[.]site[0-9]+$",with:".site",options:.regularExpression)) }
+                        if ["noImage","visionUnavailable"].contains(frame) { break }
+                        guard frame.hasPrefix("vision.") else {
+                            progress("Stopped at an unexpected screen.",code:codes.joined(separator:" / "))
+                            return
+                        }
+                        defer { previous = frame }
+                        guard app == .lyft, parts.count == 2, previous == frame else { continue }
+                        visualAmount = parts[1]
+                        visualDestination = parts[0].split(separator:".").dropFirst(2).first == "1"
+                        if !codes.contains("stable visual price") { codes.append("stable visual price") }
+                        if let route, let previous, let match = RideReading.lyftHeader(previous,frame,route:route,catalog:catalog) {
+                            reading = match.reading
+                            site = match.site
+                            if let site {
+                                record("Maps matched " + site.name + " at the same building address as " + route.pickup.name + ".")
+                            } else {record("The visible route and price agreed twice")}
+                            codes.append(site != nil ? "verified building" : "verified header")
+                            break
+                        }
+                        if index == 3 {
+                            codes.append(catalog == nil ? "no place lookup" : catalog?.entries.isEmpty == true ? "no places" : "header unmatched")
+                            record("The standard price agreed twice. Route unverified.")
+                        }
+                    }
+                }
+                if let route {
+                    samples.append(FareSample(provider:app,reading:reading,route:route,time:ProcessInfo.processInfo.systemUptime))
+                }
+                let amount = reading.amount ?? visualAmount
+                let verified = reading.matched && amount != nil
+                let note: String
+                if verified, let site { note = site.name + " · same address, ~" + String(site.meters) + " m from pin" }
+                else if verified { note = app.singleProduct ? "Landmarks verified · may include walking" : "Both stops verified" }
+                else if amount != nil {
+                    if reading.category.contains(".originRole.") { note = "Destination unverified" }
+                    else if app == .lyft && visualDestination { note = "Pickup unverified" }
+                    else { note = "Route unverified" }
+                } else if app == .waymo {
+                    note = preview?.locationPicker == true ? "Stopped at pickup selection" : "No matching itinerary price"
+                } else { note = "No stable standard fare" }
+                var row = FareRow(provider:app,amount:amount,verified:verified,note:note,observed:.now)
+                if let price = preview?.amount {
+                    row = row.checked(against:price)
+                    if !row.verified { samples.removeAll { $0.provider == app } }
+                    record(app.rawValue + (row.verified ? " • Model and phone prices agree" : " • Couldn’t verify the screen price"))
+                    codes.append(row.verified ? "model match" : "model unverified")
+                } else if guided {
+                    record(app.rawValue + " • No model fare. Used only local evidence.")
+                    codes.append("local only")
+                }
+                fareRows.append(row)
+                try Task.checkCancellation()
+                progress("Returning from " + app.rawValue + "…",code:codes.joined(separator:" / "))
+                _ = await offMain { reader.returnToReader() }
+                for _ in 0..<15 where UIApplication.shared.applicationState != .active {
+                    try await Task.sleep(for:.milliseconds(150))
+                }
+                guard !reader.cancelled else { throw CancellationError() }
+                if UIApplication.shared.applicationState != .active {
+                    record("Could not return automatically. Stopped before switching apps again.")
+                    break
+                }
+                continue
+            }
+            guard feedback.result == .verified else {
+                report("Opened the app, but could not verify the result. Check it before continuing.",code:"partial " + app.rawValue + " " + last,outcome:.partial,source:app.rawValue)
+                return
+            }
+            let evidence: String
+            switch last {
+            case "place": evidence = "Found the matching place title in Apple Maps."
+            case "maps","query": evidence = "Apple Maps is in front."
+            case "destination": evidence = "A destination field is visible. No verified quote."
+            case "priceUnverified": evidence = "A price or ride option is visible. Route and fare are unverified."
+            case "ride": evidence = "The app is in front. No verified fare is visible."
+            default: evidence = app == .calculator ? last : "Unrecognized screen."
+            }
+            steps.append(app.rawValue + " • " + evidence)
+        }
+        if route != nil {
+            await closeSession(reader)
+            fareRows.sort { (apps.firstIndex(of:$0.provider) ?? apps.count) < (apps.firstIndex(of:$1.provider) ?? apps.count) }
+            record("Check matching stops, standard fare and observation time")
+            let now = ProcessInfo.processInfo.systemUptime
+            let comparison = FareSample.comparison(samples, for: apps, now: now)
+            let summary: String
+            if let comparison {
+                summary = comparison.summary
+                for index in fareRows.indices {
+                    fareRows[index].lowest = comparison.winners.contains(fareRows[index].provider)
+                }
+                answered = true
+            } else if let pair = FareSample.pairSummary(samples,for:apps,now:now) {
+                summary = pair
+            } else if apps.count == 1 {
+                answered = samples.first?.reading.matched == true && samples.first?.reading.amount != nil
+                summary = answered ? "Verified route estimate." : "I couldn’t verify both stops and a stable fare."
+            } else {
+                let found = fareRows.filter { $0.amount != nil }.count
+                let count = fareRows.filter(\.verified).count
+                summary = "Found " + String(found) + " of " + String(apps.count) + " estimates. " + String(count) + " verified. Too little evidence to name the cheapest."
+            }
+            let outcome = comparison != nil ? "all compared" : "no overall ranking"
+            phoneResult = .fares(fareRows,summary:summary,complete:answered,route:route)
+            progress(summary + " No ride booked.",code:"results " + codes.joined(separator:" / ") + " / " + outcome)
+            return
+        }
+        if !pages.isEmpty {
+            try Task.checkCancellation()
+            progress("Returning to ios-use…",code:"screens stable")
+            let returned = await offMain { reader.returnToReader() }
+            for _ in 0..<12 where UIApplication.shared.applicationState != .active {
+                try await Task.sleep(for:.milliseconds(150))
+            }
+            guard !reader.cancelled else { throw CancellationError() }
+            await closeSession(reader)
+            let front = UIApplication.shared.applicationState == .active
+            progress("Finding supporting text…",code:"return \(returned) front \(front)")
+            var hits = 0
+            var quality = ""
+            var directAnswer: String?
+            var evidence = [PhoneResult.Fact]()
+            for page in pages {
+                try Task.checkCancellation()
+                record("Select evidence from " + page.app.rawValue)
+                let selected = front ? try await readEvidence(request,from:page) : nil
+                try Task.checkCancellation()
+                if let selected, !selected.isEmpty {
+                    evidence += selected.map { .init(page.app.rawValue,$0) }
+                    if pages.count == 1 {
+                        let lines = selected.filter { $0.caseInsensitiveCompare(page.app.rawValue) != .orderedSame }
+                        let facts = lines.isEmpty ? selected : lines
+                        directAnswer = facts.prefix(3).joined(separator:" · ")
+                        steps += facts.dropFirst(3)
+                    } else {
+                        steps.append(page.app.rawValue + " • " + selected.joined(separator:" · "))
+                    }
+                    hits += 1
+                    #if DEBUG
+                    if diagnostic && page.app == .weather && pages.count == 1 {
+                        let answer = directAnswer ?? ""
+                        quality = " temperature " + String(answer.contains("°")) +
+                                  " precipitation " + String(answer.localizedCaseInsensitiveContains("rain"))
+                    }
+                    if diagnostic && page.app == .clock && pages.count == 1 {
+                        let tabs = ["world clock","alarm","stopwatch","timer"]
+                        let choices = selected.map { $0.lowercased() }
+                        let found = tabs.filter { name in choices.contains { $0.hasPrefix(name) } }.count
+                        quality = " expected tabs " + String(found) + " of 4 selected " + String(choices.count)
+                    }
+                    #endif
+                } else {
+                    evidence.append(.init(page.app.rawValue,"No matching evidence on this screen."))
+                    steps.append(page.app.rawValue + " • No matching evidence on this screen.")
+                }
+            }
+            answered = hits == pages.count
+            phoneResult = PhoneResult(answered ? .observed : hits == 0 ? .unverified : .partial,evidence)
+            progress(answered ? (directAnswer ?? "Here’s what I found.") : "I couldn’t verify the answer on the visible screen.",code:"pages \(pages.count) front \(front) selected \(hits)" + quality)
+            return
+        }
+        _ = await offMain { reader.returnToReader() }
+        answered = true
+        report(apps.contains(where: \.ride) ? "Read-only check complete. No verified fares to compare." :
+                    (place == nil ? "Screen checked." : "Verified in Maps • " + (place?.name ?? "")),
+                 code:"observed " + apps.map(\.rawValue).joined(separator:",") + " " + last,
+                 outcome:place == nil ? .observed : .verified,source:apps.map(\.rawValue).joined(separator:", "))
+    }
+}
+#endif
+
+// Development-only probes and fixture launchers.
+#if DEBUG
+extension LiveAgent {
+    #if !targetEnvironment(simulator)
+    // Local-only by default. --with-sol uses the production loop on fictional entries.
+    func scrollTest() {
+        guard !busy, let bundle = Bundle.main.bundleIdentifier else { return }
+        diagnostic = true
+        request = "Check native scrolling"
+        perform {
+            try await Task.sleep(for:.seconds(1))
+            try await self.withSession { reader in
+                self.progress("Checking list…",code:"scroll begin")
+                let auth = await self.offMain { reader.begin() }
+                guard auth.isEmpty else { throw LiveIssue(auth) }
+                try await Task.sleep(for:.milliseconds(600))
+                guard await self.offMain({ reader.attachScrollFixture() }) else { throw LiveIssue("Fixture focus unavailable.") }
+                func read() async throws -> AgentPage {
+                    try await Task.sleep(for:.milliseconds(900))
+                    let raw = await self.offMain { reader.readIndexed(bundle) }
+                    guard let page = AgentPage(app:"Trails",snapshot:raw) else {
+                        throw LiveIssue("No list · " + (raw["error"] as? String ?? "empty"))
+                    }
+                    return page
+                }
+                var page = try await read()
+                if CommandLine.arguments.contains("--with-sol") {
+                    let target = "Trail 22 · Elevation 242 m"
+                    guard !page.rows.contains(where:{ $0.text == target }) else { throw LiveIssue("Target already visible.") }
+                    let scope = GeneralRequest(app:InstalledApp(name:"Trails",bundle:bundle),goal:"What is the elevation of Trail 22?")
+                    try await self.explore(scope,reader:reader)
+                    let moves = self.calls.filter { $0 == "Scrolled down" }.count
+                    guard self.answered, moves > 0, self.status.contains(target) else { throw LiveIssue("Unverified scroll answer.") }
+                    self.progress("Verified the offscreen result.",code:"Sol scroll passed · moves " + String(moves))
+                    return
+                }
+                for direction in ["scrollDown","scrollUp"] {
+                    guard let row = page.rows.firstIndex(where:{ $0.isScroll && $0.navigation == direction }) else {
+                        let counts = [page.rows.count,page.rows.filter { $0.role == "cell" }.count].map(String.init).joined(separator:"/")
+                        throw LiveIssue("No eligible " + direction + ". " + counts)
+                    }
+                    let result = await self.offMain { reader.navigateIndexed(bundle,row:row) }
+                    guard result == "sent" else { throw LiveIssue("Scroll declined · " + result) }
+                    let updated = try await read()
+                    let moved = page.rows.filter { old in
+                        guard old.text.hasPrefix("Trail "), let before = old.position?[1],
+                              let after = updated.rows.first(where:{ $0.text == old.text && $0.role == old.role })?.position?[1] else { return false }
+                        return direction == "scrollDown" ? before - after > 60 : after - before > 60
+                    }
+                    guard Set(moved.map(\.text)).count >= 2 else { throw LiveIssue("Couldn’t verify " + direction + ".") }
+                    page = updated
+                }
+                self.progress("Verified scrolling in both directions.",code:"scroll passed")
+            }
+        }
+    }
+
+    // Check native controls with no network requests or private labels in the report.
+    func indexedTest() {
+        guard !busy else { return }
+        diagnostic = true
+        request = "Test native navigation in Clock"
+        perform {
+            try await Task.sleep(for:.seconds(1))
+            let clock = try InstalledApp.resolve("Clock",in:InstalledApp.catalog())
+            guard clock.bundle == PhoneApp.clock.bundle else { throw IntentGate.unsupported }
+            try await self.withIndexedApp(clock) { reader in
+                func snapshot() async throws -> AgentPage {
+                    try await Task.sleep(for:.milliseconds(950))
+                    let raw = await self.offMain { reader.readIndexed(clock.bundle) }
+                    guard let page = AgentPage(app:clock.name,snapshot:raw) else { throw LiveIssue("No indexed page.") }
+                    return page
+                }
+                do {
+                    var page = try await snapshot()
+                    // The Timers editor disables general navigation. Only the
+                    // dedicated Clock tool may establish the test's starting view.
+                    if page.rows.contains(where:{ $0.selected && $0.text == "Timers" }) {
+                        let source = try TabNavigation.read(await self.offMain { reader.readPage(clock.bundle) })
+                        guard source.contains(where:{ $0.selected && $0.label == "Timers" }),
+                              await self.offMain({ reader.selectTab(clock.bundle,title:"Stopwatch") }) == "sent" else {
+                            throw LiveIssue("Couldn’t establish a starting view.")
+                        }
+                        page = try await snapshot()
+                    }
+                    let tabs = page.rows.filter { $0.role == "tab" }
+                    let choices = tabs.filter { $0.navigation == "tab" }
+                    guard let previous = tabs.first(where:{ $0.selected }),
+                          let next = choices.first(where:{ ["Stopwatch","World Clock"].contains($0.text) }) else {
+                        throw LiveIssue("Tabs / selected / eligible · \(tabs.count) / \(tabs.filter(\.selected).count) / \(choices.count)")
+                    }
+                    for tab in [next,previous] {
+                        guard let row = page.rows.firstIndex(where:{ $0.text == tab.text && $0.navigation == "tab" }) else {
+                            throw LiveIssue("Tab no longer available.")
+                        }
+                        let result = await self.offMain { reader.navigateIndexed(clock.bundle,row:row) }
+                        guard result == "sent" else { throw LiveIssue("Navigation declined · " + result) }
+                        page = try await snapshot()
+                        guard page.rows.contains(where:{ $0.role == "tab" && $0.text == tab.text && $0.selected }) else {
+                            let selected = page.rows.filter { $0.role == "tab" && $0.selected }
+                            throw LiveIssue("Tab change unverified · selected \(selected.count) · restoring \(tab == previous)")
+                        }
+                    }
+                } catch {
+                    _ = await self.offMain { reader.returnToReader() }
+                    throw error
+                }
+                _ = await self.offMain { reader.returnToReader() }
+                self.progress("Changed and restored a tab in Clock.",code:"indexed navigation passed")
+            }
+        }
+    }
+    #endif
+
+    func fareInputTest() {
+        guard !busy else { return }
+        diagnostic = true
+        request = "Compare synthetic fare inputs"
+        perform {
+            let old = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer { UIApplication.shared.isIdleTimerDisabled = old }
+            self.progress("Checking fictional fare tiles…",code:"fare benchmark started")
+            let scores = try await SolRunner.shared.compareFareInputs()
+            try JSONEncoder().encode(scores).write(to:URL.documentsDirectory.appending(path:"fare-inputs.json"),options:.atomic)
+            self.progress("Finished the comparison.",code:"fare benchmark complete")
+        }
+    }
+
+    func interactionTest() {
+        guard !busy else { return }
+        diagnostic = true
+        request = "Check Sol on fictional transit screens"
+        perform {
+            guard SolSession.connected else { throw SolSession.signIn }
+            let old = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer { UIApplication.shared.isIdleTimerDisabled = old }
+            self.progress("Checking the fictional train request…",code:"Rail starting")
+            do {
+                let answer = try await checkComposedRequest(using:SolRunner.shared) { stage in
+                    self.progress("Checking fictional controls…",code:stage)
+                }
+                self.progress(answer,code:"Rail passed")
+            } catch {
+                self.progress("Stopped the fictional transit check. " + error.localizedDescription,code:"Rail stopped")
+            }
+        }
+    }
+
+    func generalTest() {
+        guard !busy else { return }
+        diagnostic = true
+        request = "Check navigation on fictional screens"
+        perform {
+            guard SolSession.connected else { throw SolSession.signIn }
+            let old = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer { UIApplication.shared.isIdleTimerDisabled = old }
+            let report = try await GeneralBench.run(engine:SolRunner.shared) { current,total in
+                await self.progress("Checking screen \(current) of \(total)…",code:"general case \(current)")
+            }
+            try JSONEncoder().encode(report).write(to:URL.documentsDirectory.appending(path:"general-benchmark.json"),options:.atomic)
+            self.progress("Passed \(report.passed) of \(report.cases.count) scenarios.",code:"general benchmark complete")
+        }
+    }
+
+    func solTest() {
+        guard !busy else { return }
+        diagnostic = true
+        request = "Check Sol with fictional data"
+        perform {
+            guard self.chatEngine == .sol, let engine = self.inference, SolSession.connected else {
+                throw SolSession.signIn
+            }
+            self.progress("Checking Sol planning…",code:"sol account ready")
+            let job = try await DevicePlanner(engine:engine).plan("Check the weather",allowed:self.allowed)
+            guard job == .inspect([.weather]) else { throw LiveIssue("Sol planning check failed.") }
+            self.progress("Checking Sol navigation…",code:"sol planning passed")
+            let menu = NavigationPlan(goal:"Where is my package?",missing:"Delivery time",
+                                      options:[NextOption("Tracking",.inspect),NextOption("Reviews",.inspect)])
+            guard try await menu.next(using:engine)?.label == "Tracking" else { throw LiveIssue("Sol navigation check failed.") }
+            self.progress("Checking Sol evidence…",code:"sol navigation passed")
+            let rows = ["Start","Remaining time 3 minutes","Help"].map { ScreenNode(role:"text",text:$0,frame:.zero,enabled:true) }
+            let answer = try await ScreenReader(engine:engine).answer("How much time remains?",from:.init(app:.clock,rows:rows))
+            guard answer.contains("Remaining time 3 minutes") else { throw LiveIssue("Sol evidence check failed.") }
+            self.progress("Sol is ready. Planning, navigation and reading passed.",code:"sol checks passed")
+        }
+    }
+
     func qwenTest() {
         guard !busy else { return }
         let start = Date()
@@ -327,12 +1905,13 @@ final class LiveAgent: ObservableObject {
         request = (waymoOnly ? "Check Waymo" : lyftOnly ? "Check Lyft" : "Compare Uber, Lyft and Waymo") + " from Ferry Building, San Francisco to " + stop
         // Optional verbatim test case. Both resolved endpoints are still
         // checked against the authorized public route before opening any app.
-        if city, testEngine != nil, let input = CommandLine.arguments.first(where: { $0.hasPrefix("--city-request=") }) {
+        if city, let input = CommandLine.arguments.first(where: { $0.hasPrefix("--city-request=") }) {
+            testEngine = activeEngine
             request = String(input.dropFirst("--city-request=".count))
         }
         readExisting = inspectOnly
         perform {
-            self.record("On device · " + (self.testEngine ?? self.chatEngine).title)
+            self.record(self.activeEngine.trace)
             self.progress("Looking up the public route…",code:"public route")
             guard let route = RouteInput.parse(self.request) else { throw LiveIssue("Expected two public stops.") }
             let expected = Job.compare(route,waymoOnly ? [.waymo] : lyftOnly ? [.lyft] : [.uber,.lyft,.waymo])
@@ -489,10 +2068,10 @@ final class LiveAgent: ObservableObject {
         diagnostic = true
         readExisting = true
         perform {
-            _ = try await self.resolve("Ferry Building, San Francisco",start:true)
-            _ = try await self.resolve("SFO",start:false)
+            let pickup = try await self.resolve("Ferry Building, San Francisco",start:true)
+            let dropoff = try await self.resolve("SFO",start:false)
             self.progress("Checking existing preview…",code:"read existing")
-            try await self.observe([.uber],place:nil)
+            try await self.observe([.uber],place:nil,route:RoutePreview(pickup:pickup,dropoff:dropoff))
         }
     }
 
@@ -512,136 +2091,7 @@ final class LiveAgent: ObservableObject {
             try await self.execute(job)
         }
     }
-    #endif
 
-    private func perform(_ body: @escaping @MainActor () async throws -> Void) {
-        cleanupUnconfirmed = false
-        timerReceipt = nil
-        sources = []
-        #if DEBUG
-        cleanupResults = []
-        #endif
-        activeID = UUID()
-        busy = true
-        calls = []
-        fareRows = []
-        question = request
-        answered = false
-        task = Task {
-            defer {
-                if cleanupUnconfirmed {
-                    status += " Couldn’t confirm that iOS ended automation. Quit ios-use before continuing."
-                }
-                #if DEBUG
-                testEngine = nil
-                if diagnostic {
-                    let path = URL.documentsDirectory.appending(path:"automation-check.txt")
-                    try? cleanupResults.joined(separator:" / ").write(to:path,atomically:true,encoding:.utf8)
-                }
-                #endif
-                let results = places.map { [$0.name,$0.address].filter { !$0.isEmpty }.joined(separator:" · ") }
-                turns.append(ChatTurn(id:activeID,question:question,calls:calls,answer:status,details:steps,
-                                      fares:fareRows,sources:sources,mapResults:results,date:.now,timer:timerReceipt))
-                if !diagnostic { saveConversation() }
-                busy = false; diagnostic = false; readExisting = false; task = nil; search = nil; directions = nil
-            }
-            do {
-                await releasing?.value
-                try Task.checkCancellation()
-                try await body()
-            }
-            catch {
-                if Task.isCancelled || error is CancellationError {
-                    progress("Stopped. An app already opened may stay open.",code:"cancelled")
-                } else if let issue = error as? LiveIssue {
-                    progress(issue.message,code:"stopped • " + issue.message)
-                } else {
-                    progress("The local model could not complete that step. Try a shorter request.",code:"model unavailable")
-                }
-            }
-        }
-    }
-
-    private func execute(_ job: Job) async throws {
-        try Task.checkCancellation()
-        // An activation transition can briefly interrupt local planning.
-        // Do not reopen a backgrounded app or dispatch while inactive.
-        for _ in 0..<12 {
-            guard UIApplication.shared.applicationState == .inactive else { break }
-            try await Task.sleep(for:.milliseconds(150))
-        }
-        try Task.checkCancellation()
-        guard expires > Date() else { throw LiveIssue("The plan expired. Try again for fresh results.") }
-        guard Set(job.apps).isSubset(of:allowed) else { throw LiveIssue("The plan references an unsupported tool.") }
-        guard UIApplication.shared.applicationState == .active else {
-            throw LiveIssue("ios-use lost focus while planning. Try again with the chat open.")
-        }
-        switch job {
-        case .openApp(let title):
-            try await performTool(.open(title))
-        case .webSearch(let query):
-            try await performTool(.web(query))
-        case .places(let query,let open):
-            searchTerm = query
-            progress("Looking up “" + query + "”…",code:"search")
-            let lookup = MKLocalSearch(request:MKLocalSearch.Request(naturalLanguageQuery:query))
-            search = lookup
-            let response: MKLocalSearch.Response
-            do { response = try await lookup.start() }
-            catch { throw LiveIssue("Maps returned no usable matches. Check your connection or add a city.") }
-            try Task.checkCancellation()
-            let found = response.mapItems.filter { $0.name?.isEmpty == false }.prefix(8).map { Place(item:$0) }
-            guard !found.isEmpty else { throw LiveIssue("No results. Add a city or a more specific place name.") }
-            steps.append("Apple Maps returned \(found.count) result\(found.count == 1 ? "" : "s").")
-            places = found
-            expires = Date().addingTimeInterval(120)
-            guard open else {
-                answered = true
-                progress("Choose a place to open it in Maps.",code:"search results")
-                return
-            }
-            let rows = found.map(\.name)
-            var index = PlaceDecision.directIndex(rows,query:query)
-            if index == nil, Set(rows).count == rows.count {
-                progress("Checking matches…",code:"ranking")
-                let choices = try? await AppleSelector().select(goal:request,menu:Menu(title:"Place names",choices:rows))
-                try Task.checkCancellation()
-                if let choices, choices.count == 1, choices[0] == 1,
-                   IntentGate.containsWord(query,in:rows[0]) { index = 0 }
-            }
-            guard let index else {
-                progress("Several places could match. Pick one below.",code:"needs selection")
-                return
-            }
-            try await observe([.maps],place:found[index])
-        case .travel(let trip,let mode):
-            let seconds = try await estimate(trip,mode:mode)
-            answered = true
-            progress("About \(Int(ceil(seconds/60))) min by \(mode.rawValue) • Apple Maps estimate for departure now.",code:"eta verified " + mode.rawValue)
-        case .route(let trip), .compare(let trip,_):
-            let pickup = try await resolve(trip.pickup, start:true)
-            let dropoff = try await resolve(trip.dropoff, start:false,origin:pickup)
-            try Task.checkCancellation()
-            guard expires > Date(), UIApplication.shared.applicationState == .active else { throw LiveIssue("The task expired.") }
-            let preview = RoutePreview(pickup:pickup, dropoff:dropoff)
-            steps.append(pickup.name + " → " + dropoff.name)
-            var catalog: PickupCatalog?
-            if job.apps.contains(.lyft), PickupCatalog.supports(pickup) {
-                record("Check Maps for named pickup points at the requested building")
-                catalog = try await PickupCatalog.lookup(at:pickup) { lookup in
-                    guard self.allowed.isSuperset(of:[.lyft,.maps]), self.expires > Date(),
-                          UIApplication.shared.applicationState == .active else {throw CancellationError()}
-                    self.search = lookup
-                }
-                try Task.checkCancellation()
-            }
-            try await observe(job.apps.filter(\.ride), place:nil, route:preview,catalog:catalog)
-        case .inspect(let apps):
-            try await observe(apps,place:nil)
-        }
-    }
-
-    #if DEBUG
     private func checkPicture() async throws {
         let runner = QwenRunner.q35
         guard await runner.visionAvailable() else { throw LiveIssue("Qwen vision weights missing.") }
@@ -673,775 +2123,5 @@ final class LiveAgent: ObservableObject {
         }
         progress("Vision checks complete.",code:"results vision " + String(correct) + " of 2")
     }
-    #endif
-
-    private func pursue(_ scope:ObjectiveScope, engine:QwenRunner) async throws {
-        context = ChatContext()
-        var state = ObjectiveState(scope:scope)
-        var recovered = false, visual = false
-        let start = Date()
-        defer { request = scope.goal }
-        for _ in 0..<8 {
-            request = scope.goal
-            answered = false
-            progress("Planning the next step…",code:"objective plan " + String(state.facts.count))
-            let proposed = try await state.propose(using:engine)
-            try Task.checkCancellation()
-            guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Return to ios-use to continue.") }
-            if proposed == .finish, let final = state.answer {
-                record("Verified the required results before answering")
-                answered = true
-                let used = state.facts.keys.map(\.rawValue).sorted().joined(separator:" ")
-                progress(final,code:"results objective " + used + (recovered ? " recovered" : "") + (visual ? " vision" : ""))
-                return
-            }
-            guard case .use(let op) = proposed, state.available.contains(op) else {
-                throw LiveIssue("I couldn’t verify the full answer with the available tools.")
-            }
-            expires = Date().addingTimeInterval(90)
-            record(op.description)
-            progress("Checking the result…",code:"objective " + op.rawValue)
-            let value: ObjectiveValue
-            if let local = state.localResult(op,now:start) {
-                value = local
-            } else {
-                switch op {
-                case .travel:
-                    guard let mode = scope.mode,let trip = scope.route else { throw IntentGate.unsupported }
-                    value = .interval(try await estimate(trip,mode:mode))
-                case .web:
-                    guard let query = scope.webQuery else { throw IntentGate.unsupported }
-                    try await performTool(.web(query))
-                    guard answered else { throw LiveIssue("The search returned no verifiable answer.") }
-                    value = .text(status)
-                case .screen where scope.tabChange:
-                    #if targetEnvironment(simulator)
-                    throw LiveIssue("Switching tabs requires a physical iPhone.")
-                    #else
-                    let result = try await navigateTabs(goal:scope.goal,engine:engine)
-                    recovered = result.recovered
-                    visual = result.visual
-                    value = .text("Verified “" + result.label + "” in Clock.")
-                    #endif
-                case .weather,.screen:
-                    let app:PhoneApp = op == .weather ? .weather : .clock
-                    if op == .weather { request = scope.weatherQuestion }
-                    try await observe([app],place:nil)
-                    guard answered else { throw LiveIssue("I couldn’t verify the answer on the visible screen.") }
-                    value = .text(status)
-                default: throw IntentGate.unsupported
-                }
-            }
-            try Task.checkCancellation()
-            try state.accept(op,value)
-            record(op.rawValue + " · " + value.summary)
-        }
-        throw LiveIssue("I reached the step limit before verifying the answer.")
-    }
-
-    private func estimate(_ trip:RouteInput,mode:TravelMode) async throws -> TimeInterval {
-        let pickup = try await resolve(trip.pickup,start:true)
-        let end = try await resolve(trip.dropoff,start:false,origin:pickup)
-        try Task.checkCancellation()
-        guard expires > Date(), UIApplication.shared.applicationState == .active,
-              allowed.contains(.maps), pickup.latitude != end.latitude || pickup.longitude != end.longitude else {
-            throw LiveIssue("Check that the two endpoints are different and try again.")
-        }
-        let query = MKDirections.Request()
-        query.source = MKMapItem(location:CLLocation(latitude:pickup.latitude,longitude:pickup.longitude), address:nil)
-        query.destination = MKMapItem(location:CLLocation(latitude:end.latitude,longitude:end.longitude), address:nil)
-        switch mode {
-        case .transit: query.transportType = .transit
-        case .driving: query.transportType = .automobile
-        case .walking: query.transportType = .walking
-        }
-        query.departureDate = .now
-        let service = MKDirections(request:query)
-        directions = service
-        progress("Checking travel time in Maps…",code:"eta lookup")
-        let response: MKDirections.ETAResponse
-        do { response = try await service.calculateETA() }
-        catch { throw LiveIssue("Maps could not provide an estimate for that route and travel mode.") }
-        try Task.checkCancellation()
-        let seconds = response.expectedTravelTime
-        guard seconds > 0, seconds.isFinite, seconds < 864000, response.transportType == query.transportType else {
-            throw LiveIssue("Maps returned no matching travel time.")
-        }
-        steps.append(pickup.name + " → " + end.name)
-        return seconds
-    }
-
-    private func resolve(_ phrase: String, start: Bool, origin: MapPoint? = nil) async throws -> MapPoint {
-        try Task.checkCancellation()
-        let role = start ? "pickup" : "destination"
-        progress("Finding the " + role + "…",code:"resolving " + role)
-        let lookup = MKLocalSearch(request:MKLocalSearch.Request(naturalLanguageQuery:phrase))
-        search = lookup
-        let response: MKLocalSearch.Response
-        do { response = try await lookup.start() }
-        catch { throw LiveIssue("Maps could not find the " + role + ". Try a street address and city.") }
-        try Task.checkCancellation()
-        let points = response.mapItems.compactMap { item -> MapPoint? in
-            guard let name = item.name else { return nil }
-            let c = item.location.coordinate
-            return MapPoint(name:name,address:item.address?.fullAddress ?? "",latitude:c.latitude,longitude:c.longitude,isAirport:item.pointOfInterestCategory == .airport,city:item.addressRepresentations?.cityName)
-        }
-        let direct = MapPoint.resolve(phrase,candidates:points)
-        let cityHint = origin?.city ?? memory.homeCity ?? ""
-        guard let result = direct ?? MapPoint.contextualMatch(phrase,candidates:points,city:cityHint) else {
-            throw LiveIssue("Which " + role + " do you mean? Add the exact name and city.")
-        }
-        if direct == nil {
-            let source = origin?.city == nil ? "home city from memory" : "pickup city"
-            record("Matched " + result.name + " using the " + source + " (" + cityHint + ").")
-        }
-        #if DEBUG
-        // The diagnostic uses the same resolver as the user. Its additional
-        // geographic check can only reject a match, never choose one.
-        if diagnostic {
-            let approved = testEngine != nil
-                ? (start ? result.isFerryBuilding : result.isSanFranciscoCityHall)
-                : start ? abs(result.latitude - 37.7955) < 0.003 && abs(result.longitude + 122.3935) < 0.003 && result.name.lowercased().hasPrefix("ferry building")
-                : phrase == "San Francisco City Hall" ? result.isSanFranciscoCityHall : phrase == "SFO Rental Car Center" ? result.isSFOTerminalCenter : abs(result.latitude - 37.62) < 0.04 && abs(result.longitude + 122.38) < 0.04 && result.name.lowercased().contains("san francisco international airport")
-            guard approved else { throw LiveIssue("The approved public " + role + " did not match.") }
-        }
-        #endif
-        return result
-    }
-
-    #if !targetEnvironment(simulator)
-    private func offMain<T>(_ work: @escaping () -> T) async -> T {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos:.userInitiated).async { continuation.resume(returning:work()) }
-        }
-    }
-    #endif
-
-    private func performTool(_ tool: PhoneTool, probe: Bool = false) async throws {
-        if case .timer(let duration) = tool {
-            progress("Starting a timer with iOS…",code:"request timer")
-            let receipt = try await PhoneTimer.start(duration,id:activeID)
-            timerReceipt = receipt
-            #if DEBUG
-            if diagnostic && CommandLine.arguments.contains("--test-countdown-and-cancel") {
-                try PhoneTimer.cancel(receipt.id)
-                answered = true
-                progress("Verified the timer and cancelled it.",code:"results timer verified and cancelled " + String(receipt.seconds))
-                return
-            }
-            #endif
-            record("Verified the timer ID and countdown duration with iOS")
-            answered = true
-            progress("Started a timer for " + duration.label + ".",code:"results timer verified")
-            return
-        }
-        if case .web(let query) = tool {
-            progress("Searching the web with " + WebLookup.provider + "…",code:"web lookup")
-            let hits: [WebHit]
-            do { hits = try await WebLookup.search(query) }
-            catch {
-                try Task.checkCancellation()
-                throw LiveIssue((error as? WebLookup.Failure)?.errorDescription ?? "Web search failed. Check your connection and try again.")
-            }
-            try Task.checkCancellation()
-            sources = hits
-            record("Found " + String(hits.count) + " web sources. Review excerpts locally with " + chatEngine.title)
-            let rows = hits.map { ScreenNode(role:"web excerpt",text:$0.snippet,frame:.zero,enabled:true) }
-            let evidence = Observation(app:.maps,rows:rows)
-            let selection = try? await ScreenReader(engine:inference).answer(query,from:evidence,source:"Web search results")
-            try Task.checkCancellation()
-            if let excerpt = selection?.first, let index = hits.firstIndex(where:{ $0.snippet == excerpt }) {
-                sources.insert(sources.remove(at:index),at:0)
-                answered = true
-                progress("From " + (sources.first?.url.host ?? "the web") + " · “" + excerpt + "”",code:"results web evidence")
-            } else {
-                progress("I found these sources but couldn’t verify a direct answer.",code:"results web links")
-            }
-            return
-        }
-        #if targetEnvironment(simulator)
-        throw LiveIssue("Opening another app requires a physical iPhone.")
-        #else
-        let catalog = try InstalledApp.catalog()
-        let target: InstalledApp
-        switch tool {
-        case .open(let title): target = try InstalledApp.resolve(title,in:catalog)
-        case .note, .photo:
-            let id = tool == .photo ? "com.apple.camera" : "com.apple.mobilenotes"
-            guard let found = catalog.first(where:{ $0.bundle == id }) else { throw LiveIssue("That Apple app is unavailable.") }
-            target = found
-        case .timer, .web: return
-        }
-        guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Return to ios-use before starting.") }
-        record("Matched " + target.name + " on this iPhone")
-        try await withSession { reader in
-            progress("Requesting iOS automation…",code:"authorizing")
-            let auth = await offMain { reader.begin() }
-            guard auth.isEmpty else { throw LiveIssue(auth) }
-            try await Task.sleep(for:.milliseconds(350))
-            for _ in 0..<12 where UIApplication.shared.applicationState == .inactive {
-                try await Task.sleep(for:.milliseconds(150))
-            }
-            try Task.checkCancellation()
-            guard UIApplication.shared.applicationState == .active, !reader.cancelled else { throw CancellationError() }
-            progress("Opening " + target.name + "…",code:"opening app")
-            let status = await offMain { reader.openIndexed(target.bundle,title:target.name) }
-            guard status == "opened" else { throw LiveIssue("Couldn’t verify that the app opened (" + status + ").") }
-            record("Verified " + target.name + " is in front")
-            if !probe, case .open = tool {
-                answered = true
-                progress("Opened " + target.name + ".",code:"results opened")
-                return
-            }
-            try await Task.sleep(for:.milliseconds(900))
-            try Task.checkCancellation()
-            let body: String?
-            if case .note(let literal) = tool { body = literal } else { body = nil }
-            record(probe ? "Check controls only" : body == nil ? "Check Photo mode and press the shutter once" : "Check New Note and verify a blank editor before typing")
-            let result = await offMain { reader.createInOpenedApp(body,preview:probe) }
-            if probe || result == "verified" { _ = await offMain { reader.returnToReader() } }
-            if probe {
-                progress("Checked controls.",code:"results " + result)
-            } else if result == "verified" {
-                answered = true
-                progress("Created a new note and verified the text in Notes.",code:"results verified note")
-            } else if result == "shutter" {
-                answered = true
-                progress("Pressed the shutter once. Check Camera to verify the photo was saved.",code:"results shutter")
-            } else if result == "uncertain" || result.hasPrefix("typed ") {
-                throw LiveIssue("I couldn’t verify the result in " + target.name + ". Check the app before retrying (" + result + ").")
-            } else {
-                let hint = body == nil ? "Use Photo mode with the phone upright." : "Return to a private Notes folder and close the keyboard."
-                throw LiveIssue("Stopped in " + target.name + " (" + result + "). " + hint)
-            }
-        }
-        #endif
-    }
-
-    private func observe(_ apps: [PhoneApp], place: Place?, route: RoutePreview? = nil,catalog:PickupCatalog? = nil) async throws {
-        guard UIApplication.shared.applicationState == .active, Set(apps).isSubset(of:allowed) else {
-            throw LiveIssue("Return to ios-use to start a new task.")
-        }
-        try Task.checkCancellation()
-        #if targetEnvironment(simulator)
-        throw LiveIssue("Opening and verifying other apps requires a physical iPhone.")
-        #else
-        try await withSession { reader in
-            reader.pickupLabels = catalog?.entries.map(\.label) ?? []
-            try await inspectApps(apps,place:place,route:route,catalog:catalog,reader:reader)
-        }
-        #endif
-    }
-
-    #if !targetEnvironment(simulator)
-    private func navigateTabs(goal:String,engine:QwenRunner) async throws -> (label:String,recovered:Bool,visual:Bool) {
-        var move = TabNavigation(goal:goal)
-        let bundle = PhoneApp.clock.bundle
-        let canSee = await engine.visionAvailable()
-        var simulateMiss = false
-        #if DEBUG
-        simulateMiss = diagnostic && CommandLine.arguments.contains("--check-clock-recovery")
-        #endif
-        func snapshot(_ reader:Session) async throws -> [ObservedTab] {
-            try Task.checkCancellation()
-            guard !reader.cancelled else { throw CancellationError() }
-            let raw = await offMain { reader.readPage(bundle) }
-            #if DEBUG
-            if diagnostic {
-                let rows = (raw["rows"] as? [[String:Any]] ?? []).filter { $0["role"] as? String == "tab" }
-                let flags = rows.compactMap { $0["selected"] as? Bool }
-                let stats = [rows.count,flags.count,flags.filter{$0}.count].map(String.init).joined(separator:"/")
-                if flags.filter({$0}).count != 1 {
-                    throw LiveIssue("Couldn’t verify Clock selection (" + stats + ").")
-                }
-            }
-            #endif
-            let first = try TabNavigation.read(raw)
-            try await Task.sleep(for:.milliseconds(230))
-            let tabs = try TabNavigation.read(await offMain { reader.readPage(bundle) })
-            guard tabs == first else { throw LiveIssue("The tab bar changed during verification.") }
-            return tabs
-        }
-        var reference:[ObservedTab]?
-        var pending:String?
-        var visual = false
-        for _ in 0..<2 {
-            var crop:Data?
-            try await withSession { reader in
-                progress("Requesting Clock access…",code:"tab begin")
-                let auth = await offMain { reader.begin() }
-                guard auth.isEmpty else { throw LiveIssue(auth) }
-                try await Task.sleep(for:.milliseconds(450))
-                guard UIApplication.shared.applicationState == .active, !reader.cancelled,
-                      await offMain({ reader.launchReader(bundle) }) else { throw LiveIssue("Couldn’t open Clock.") }
-                try await Task.sleep(for:.milliseconds(950))
-                do {
-                    for _ in 0..<3 {
-                        let tabs = try await snapshot(reader)
-                        try move.observe(tabs)
-                        if move.verified {
-                            record("Confirmed the selected tab on two fresh reads")
-                            break
-                        }
-                        let title:String
-                        if let planned = pending {
-                            guard tabs == reference else { throw LiveIssue("Clock changed during image review. I stopped.") }
-                            title = planned
-                            pending = nil
-                        } else {
-                            guard move.attempts < 2 else { throw LiveIssue("Clock didn’t change tabs after two attempts.") }
-                            if move.attempts > 0 {
-                                record("The selection hadn’t changed. Rechecking the controls before retrying.")
-                                if canSee {
-                                    let area = tabs.reduce(CGRect.null) { $0.union($1.frame) }
-                                    crop = await offMain { reader.screenCrop(bundle,rect:area) }
-                                    if crop != nil { reference = tabs; break }
-                                }
-                            }
-                            progress("Checking the tab bar…",code:"tab labels " + String(move.attempts))
-                            let (instructions,input) = try move.prompt(tabs)
-                            let data = try await engine.reply(.evidence,instructions:instructions,input:input)
-                            title = try move.validate(data,tabs:tabs)
-                        }
-                        try Task.checkCancellation()
-                        guard !reader.cancelled, try await snapshot(reader) == tabs else { throw LiveIssue("Clock changed before the selection. I stopped.") }
-                        if simulateMiss && move.attempts == 1 {
-                            record("Test only · Withheld the first tap")
-                            continue
-                        }
-                        progress("Choosing “" + title + "”…",code:"tab dispatch " + String(move.attempts))
-                        let outcome = await offMain { reader.selectTab(bundle,title:title) }
-                        guard outcome == "sent" else { throw LiveIssue("Clock declined the tab change ("+outcome+").") }
-                        try await Task.sleep(for:.milliseconds(650))
-                    }
-                } catch {
-                    _ = await offMain { reader.returnToReader() }
-                    throw error
-                }
-                _ = await offMain { reader.returnToReader() }
-                for _ in 0..<14 where UIApplication.shared.applicationState != .active {
-                    try await Task.sleep(for:.milliseconds(150))
-                }
-            }
-            guard !cleanupUnconfirmed else { throw LiveIssue("I couldn’t confirm session closure.") }
-            if move.verified,let title=move.target { return (title,move.attempts == 2,visual) }
-            // Image inference can take longer than a UI testing session. Keep
-            // control disconnected and compare the entire tab strip on return.
-            guard let bytes=crop,let tabs=reference,UIApplication.shared.applicationState == .active else { break }
-            progress("Reviewing the tab strip locally…",code:"tab vision")
-            record("Qwen vision · Review the tab strip and accessibility labels on device")
-            let (instructions,input) = try move.prompt(tabs)
-            let data = try await engine.reply(.evidence,instructions:instructions,input:input,image:bytes)
-            try Task.checkCancellation()
-            pending = try move.validate(data,tabs:tabs)
-            visual = true
-            guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Return to ios-use before continuing.") }
-        }
-        throw LiveIssue("The selected tab could not be verified.")
-    }
-
-    private func withSession(_ work: (Session) async throws -> Void) async throws {
-        let reader = Session()
-        session = reader
-        let token = UIApplication.shared.beginBackgroundTask(withName:"ios-use · Check visible apps") { reader.cancelled = true }
-        let lock = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object:nil,queue:.main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.cancel() }
-        }
-        defer {
-            NotificationCenter.default.removeObserver(lock)
-            if token != .invalid { UIApplication.shared.endBackgroundTask(token) }
-        }
-        do {
-            try await work(reader)
-        } catch {
-            await closeSession(reader)
-            throw error
-        }
-        await closeSession(reader)
-    }
-
-    private func closeSession(_ reader:Session) async {
-        guard session === reader else { return }
-        session = nil
-        let closed = await offMain { reader.finish() }
-        if !closed { cleanupUnconfirmed = true }
-        if closed && (reader.cleanupStatus == "session invalidated" || reader.cleanupStatus == "disabled") { record("Closed the iOS automation session.") }
-        #if DEBUG
-        if diagnostic {
-            cleanupResults.append(reader.cleanupStatus)
-            let path = URL.documentsDirectory.appending(path:"automation-check.txt")
-            try? cleanupResults.joined(separator:" / ").write(to:path,atomically:true,encoding:.utf8)
-        }
-        #endif
-    }
-
-    private func inspectApps(_ apps:[PhoneApp],place:Place?,route:RoutePreview?,catalog:PickupCatalog?,reader:Session) async throws {
-        progress("ios-use is requesting automation access…",code:"authorizing")
-        let threeProviders = route != nil && Set(apps) == Set([PhoneApp.uber,.lyft,.waymo])
-        let auth = await offMain { reader.beginComparison(threeProviders) }
-        guard auth.isEmpty else { throw LiveIssue(auth) }
-        try await Task.sleep(for:.milliseconds(350))
-        // iOS may briefly deactivate the app for the automation notice.
-        for _ in 0..<12 where UIApplication.shared.applicationState == .inactive && !reader.cancelled {
-            try await Task.sleep(for:.milliseconds(150))
-        }
-        guard !reader.cancelled, UIApplication.shared.applicationState == .active else { throw LiveIssue("ios-use lost focus before launch.") }
-        var pages = [Observation]()
-        var last = ""
-        var samples = [FareSample]()
-        var codes = [String]()
-        for app in apps {
-            try Task.checkCancellation()
-            guard allowed.contains(app), !reader.cancelled else { throw CancellationError() }
-            progress("Opening " + app.rawValue + "…",code:"opening " + app.rawValue)
-            if let route, app != .waymo {
-                guard [.uber,.lyft].contains(app), expires > Date(), allowed.contains(.maps),
-                      UIApplication.shared.applicationState == .active else { throw LiveIssue("The route expired.") }
-                let url = try app == .uber ? route.link() : route.lyftLink()
-                try Task.checkCancellation()
-                guard await UIApplication.shared.open(url, options:[.universalLinksOnly:true]) else {
-                    guard UIApplication.shared.applicationState == .active else { throw LiveIssue("Unexpected app change.") }
-                    fareRows.append(FareRow(provider:app,amount:nil,verified:false,note:"Route link unavailable",observed:.now))
-                    codes.append(app.rawValue + " link rejected")
-                    continue
-                }
-            } else if let place {
-                guard app == .maps, expires > Date(), UIApplication.shared.applicationState == .active else { throw LiveIssue("Refresh your search.") }
-                guard place.item.openInMaps(launchOptions: nil) else { throw LiveIssue("Apple Maps could not open the place.") }
-            } else {
-                let opened = await offMain { reader.launchReader(app.bundle) }
-                guard opened else { throw LiveIssue("Could not open the approved app. Check that it is installed and the phone is unlocked.") }
-            }
-            record("Opened " + app.rawValue + ".")
-            progress("Checking the screen…", code:"observing " + app.rawValue)
-            try await Task.sleep(for:.milliseconds(route == nil ? 1100 : 2000))
-            if place == nil && route == nil && !readExisting && !app.ride {
-                var previous: Observation?
-                var stable: Observation?
-                for attempt in 1...4 {
-                    try Task.checkCancellation()
-                    guard !reader.cancelled else { throw CancellationError() }
-                    record("Read " + app.rawValue + " • observation " + String(attempt))
-                    let raw = await offMain { reader.readPage(app.bundle) }
-                    if raw["error"] != nil {
-                        let message = "Could not read " + app.rawValue + " safely."
-                        progress(message,code:"stopped " + app.rawValue + " " + (["focus","complex","unreadable","prompt"].first { $0 == raw["error"] as? String } ?? "other"))
-                        return
-                    }
-                    let page = try Observation(app:app,raw:raw)
-                    if let previous {
-                        let common = try previous.stable(with:page)
-                        if !common.evidence.isEmpty {
-                            stable = common
-                            break
-                        }
-                    }
-                    previous = page
-                    if attempt < 4 { try await Task.sleep(for:.milliseconds(450)) }
-                }
-                guard let stable else { throw LiveIssue("No stable screen text was available.") }
-                pages.append(stable)
-                continue
-            }
-            var feedback = Feedback()
-            let checkRoute = route != nil || readExisting
-            let name = readExisting && route == nil ? "Ferry Building" : (route?.pickup.name ?? place?.name ?? "")
-            let query = readExisting && route == nil ? "SFO" : (route?.dropoff.name ?? searchTerm)
-            var checkedPrior = false
-            var visited = false
-            var menuAction: String?
-            while feedback.result == .wait {
-                try Task.checkCancellation()
-                guard !reader.cancelled else { throw CancellationError() }
-                record("Read " + app.rawValue + " • observation " + String(feedback.attempts + 1))
-                last = await offMain { reader.observe(app.bundle,name:name,query:query) }
-                try Task.checkCancellation()
-                if !readExisting && app == .waymo, !visited, !checkedPrior, let route,
-                   route.pickup.isFerryBuilding, route.dropoff.isSanFranciscoCityHall || route.dropoff.isSFOTerminalCenter,
-                   last.hasPrefix("preview.priceUnverified."), last.contains(".pickup."), last.contains(".noDropoff."),
-                   allowed.isSuperset(of:[.maps,.waymo]), expires > Date() {
-                    checkedPrior = true
-                    let back = await offMain { reader.leaveOtherPreview(city:route.dropoff.isSanFranciscoCityHall) }
-                    codes.append("prior " + back)
-                    if back == "sent" {
-                        record("Return to the Waymo editor to verify the destination")
-                        try await Task.sleep(for:.milliseconds(1150))
-                        continue
-                    }
-                    visited = true
-                }
-                if !readExisting && app == .waymo, let route, route.pickup.isFerryBuilding,
-                   (route.dropoff.isSanFranciscoCityHall || route.dropoff.isSFOTerminalCenter),
-                   !visited, allowed.contains(.maps), allowed.contains(.waymo), expires > Date(),
-                   last.hasPrefix("preview."), last.contains(".noAmount."), !last.hasPrefix("preview.priceUnverified.") {
-                    let city = route.dropoff.isSanFranciscoCityHall
-                    visited = true
-                    record("Check for an unambiguous destination search in Waymo")
-                    let state = await offMain { reader.openDestinationSearch() }
-                    codes.append("search " + state)
-                    if state == "sent" { try await Task.sleep(for:.milliseconds(1100)) }
-                    if state == "sent" || state == "field" {
-                        var transientReads = 0
-                        let editorDeadline = ProcessInfo.processInfo.systemUptime + 16
-                        while ProcessInfo.processInfo.systemUptime < editorDeadline {
-                            try Task.checkCancellation()
-                            guard !reader.cancelled, expires > Date(), allowed.isSuperset(of:[.maps,.waymo]) else { throw CancellationError() }
-                            let action = await offMain { reader.advancePublicEditor(city:city) }
-                            codes.append(action)
-                            if ["noResult","changed","inspect","notQuery"].contains(action), transientReads < 3 {
-                                transientReads += 1
-                                try await Task.sleep(for:.milliseconds(360))
-                                continue
-                            }
-                            transientReads = 0
-                            guard ["focusDestination","focusPickup","clearDefault","enterPickup","enterDropoff","pickedOrigin","pickedDestination"].contains(action) else { break }
-                            record(action.hasPrefix("picked") ? "Choose the matching public place" : action == "focusDestination" ? "Review the public destination field" : action == "focusPickup" ? "Focus the pickup field" : action == "clearDefault" ? "Clear only the default current location in the search field" : "Search the verified field for the public landmark")
-                            try await Task.sleep(for:.milliseconds(action.hasPrefix("enter") || action == "pickedDestination" ? 1650 : 950))
-                            if action == "pickedDestination" {
-                                try Task.checkCancellation()
-                                guard !reader.cancelled, expires > Date(), allowed.isSuperset(of:[.maps,.waymo]) else { throw CancellationError() }
-                                record("Verify the visible Ferry Building pickup and check that Request ride is hidden and disabled")
-                                let result = await offMain { reader.checkWaymoLocation() }
-                                codes.append("pickup " + result)
-                                record(result == "sent" ? "Confirmed the pickup spot once. Read only from here." : "No verified pickup action. Read only from here.")
-                                try await Task.sleep(for:.milliseconds(1450))
-                                break
-                            }
-                        }
-                    }
-                    continue
-                }
-                if app == .lyft, let route, !visited, last.hasPrefix("preview."), last.contains(".noAmount."),
-                   (route.dropoff.name.lowercased().contains("san francisco international airport") && last.contains(".airport.")) ||
-                    (route.dropoff.isSFOTerminalCenter && feedback.attempts == 1) {
-                    record("Check optional airport controls")
-                    let gate = await offMain { route.dropoff.isSFOTerminalCenter ? reader.centerMenuCheck() : reader.airportDetailCheck() }
-                    codes.append(gate)
-                    #if DEBUG
-                    if diagnostic && gate == "center" {
-                        let before = await offMain { reader.visualCheck(app.bundle,pickup:name,dropoff:query) }
-                        codes.append(String(before.prefix(while:{ $0 != "|" })))
-                    }
-                    #endif
-                    if let option = NextOption.airport(gate) {
-                        visited = true
-                        progress("Choosing a reversible next step…",code:"menu decision")
-                        let approximate = ["rough","approximate","ballpark","example"].contains { IntentGate.containsWord($0,in:request) }
-                        let plan = NavigationPlan(goal:request,missing:"Price for this route",options:[option],permitsExample:approximate && apps.count == 1)
-                        if plan.candidates.isEmpty {
-                            steps.append("A terminal is required. No terminal was assumed.")
-                            continue
-                        }
-                        let pick = try? await plan.next(using:inference)
-                        record(pick.map { "On-device model • " + $0.label } ?? "No safe next step selected")
-                        codes.append(pick?.effect.rawValue ?? "stopped")
-                        try Task.checkCancellation()
-                        if pick == option, !reader.cancelled, allowed.contains(.lyft), expires > Date() {
-                            record("Lyft • " + option.label)
-                            let result = await offMain { reader.advanceAirportMenu() }
-                            codes.append(result)
-                            if result != "sent" { record("No confirmed input • " + result) }
-                            if result == "sent" {
-                                menuAction = gate
-                                if gate == "example" { steps.append("Example only • Terminal 1. Excluded from comparisons.") }
-                                feedback = Feedback()
-                                progress("Checking the result of the menu action…",code:"menu action sent")
-                                try await Task.sleep(for:.milliseconds(1250))
-                                continue
-                            }
-                        }
-                    }
-                }
-                if feedback.accept(last,confirmingPlace:place != nil,checkingRoute:checkRoute,visualFallback:app == .lyft && menuAction == nil) == .wait {
-                    try await Task.sleep(for:.milliseconds(checkRoute ? 560 : 450))
-                }
-            }
-            guard feedback.result != .stop else {
-                let message = last == "prompt" ? "An alert or sign-in needs your attention." :
-                    (last == "focus" ? "The expected app was not the only foreground app." : "The screen could not be verified.")
-                progress(message,code:codes.joined(separator:" / ") + " stopped " + app.rawValue + " " + last)
-                return
-            }
-            if checkRoute {
-                if let menuAction {
-                    let after = await offMain { menuAction == "center" ? reader.centerMenuCheck() : reader.airportDetailCheck() }
-                    record(after == menuAction ? "The airport menu is still visible. No retry." : "Rechecked the airport menu after the action")
-                    codes.append(after == menuAction ? "menu unchanged" : "menu rechecked")
-                }
-                var reading = RideReading(last,feedback:feedback)
-                var site: PickupCatalog.Match?
-                codes.append(app.rawValue + " " + reading.category)
-                var visualDestination = false
-                var visualAmount: String?
-                if !reading.matched && (diagnostic || app == .lyft) {
-                    progress("Checking the visible route locally…",code:codes.joined(separator:" / ") + " vision start")
-                    var previous: String?
-                    for index in 0..<(app == .lyft ? 4 : 1) {
-                        if index > 0 {
-                            try await Task.sleep(for:.milliseconds(360))
-                            record("Recheck visible route and standard fare • frame " + String(index+1))
-                        }
-                        try Task.checkCancellation()
-                        guard !reader.cancelled else { throw CancellationError() }
-                        let frame = await offMain { reader.visualCheck(app.bundle,pickup:name,dropoff:query) }
-                        let parts = frame.components(separatedBy:"|")
-                        if index == 0 { codes.append(parts[0].replacingOccurrences(of:"[.]site[0-9]+$",with:".site",options:.regularExpression)) }
-                        if ["noImage","visionUnavailable"].contains(frame) { break }
-                        guard frame.hasPrefix("vision.") else {
-                            progress("Stopped at an unexpected screen.",code:codes.joined(separator:" / "))
-                            return
-                        }
-                        defer { previous = frame }
-                        guard app == .lyft, parts.count == 2, previous == frame else { continue }
-                        visualAmount = parts[1]
-                        visualDestination = parts[0].split(separator:".").dropFirst(2).first == "1"
-                        if !codes.contains("stable visual price") { codes.append("stable visual price") }
-                        if let route, menuAction != "example", let previous, let match = RideReading.lyftHeader(previous,frame,route:route,catalog:catalog) {
-                            reading = match.reading
-                            site = match.site
-                            if let site {
-                                record("Maps matched " + site.name + " at the same building address as " + route.pickup.name + ".")
-                            } else {record("The visible route and price agreed twice")}
-                            codes.append(site != nil ? "verified building" : "verified header")
-                            break
-                        }
-                        if index == 3 {
-                            codes.append(catalog == nil ? "no place lookup" : catalog?.entries.isEmpty == true ? "no places" : "header unmatched")
-                            record("The standard price agreed twice. Route unverified.")
-                        }
-                    }
-                }
-                if app == .waymo && reading.matched {
-                    let source = codes.contains("pickedDestination") ? "new itinerary" : (codes.contains("prior sent") ? "resumed itinerary" : "existing itinerary")
-                    codes.append(source)
-                    record("Verified the price on the " + source + ".")
-                }
-                if let route, menuAction != "example" {
-                    samples.append(FareSample(provider:app,reading:reading,route:route,time:ProcessInfo.processInfo.systemUptime))
-                }
-                let amount = reading.amount ?? visualAmount
-                let verified = reading.matched && amount != nil && menuAction != "example"
-                let note: String
-                if verified, let site { note = site.name + " · same address, ~" + String(site.meters) + " m from pin" }
-                else if verified { note = "Both stops verified" }
-                else if menuAction == "example" { note = "Example terminal only" }
-                else if amount != nil {
-                    if reading.category.contains(".originRole.") { note = "Destination unverified" }
-                    else if app == .lyft && (visualDestination || menuAction == "center") { note = "Pickup unverified" }
-                    else { note = "Route unverified" }
-                } else if app == .waymo {
-                    note = last.contains(".pickup.") && last.contains(".noAmount.") ? "Stopped at pickup selection" : "No matching itinerary price"
-                } else { note = "No stable standard fare" }
-                fareRows.append(FareRow(provider:app,amount:amount,verified:verified,note:note,observed:.now))
-                try Task.checkCancellation()
-                progress("Returning from " + app.rawValue + "…",code:codes.joined(separator:" / "))
-                _ = await offMain { reader.returnToReader() }
-                for _ in 0..<15 where UIApplication.shared.applicationState != .active {
-                    try await Task.sleep(for:.milliseconds(150))
-                }
-                guard !reader.cancelled else { throw CancellationError() }
-                if UIApplication.shared.applicationState != .active {
-                    record("Could not return automatically. Stopped before switching apps again.")
-                    break
-                }
-                continue
-            }
-            guard feedback.result == .verified else {
-                progress("Opened the app, but could not verify the result. Check it before continuing.",code:"partial " + app.rawValue + " " + last)
-                return
-            }
-            let evidence: String
-            switch last {
-            case "place": evidence = "Found the matching place title in Apple Maps."
-            case "maps","query": evidence = "Apple Maps is in front."
-            case "destination": evidence = "A destination field is visible. No verified quote."
-            case "priceUnverified": evidence = "A price or ride option is visible. Route and fare are unverified."
-            case "ride": evidence = "The app is in front. No verified fare is visible."
-            default: evidence = app == .calculator ? last : "Unrecognized screen."
-            }
-            steps.append(app.rawValue + " • " + evidence)
-        }
-        if route != nil || readExisting {
-            await closeSession(reader)
-            record("Check matching stops, standard fare and observation time")
-            let now = ProcessInfo.processInfo.systemUptime
-            let comparison = FareSample.comparison(samples, for: apps, now: now)
-            let summary: String
-            if let comparison {
-                summary = comparison.summary
-                for index in fareRows.indices {
-                    fareRows[index].lowest = comparison.winners.contains(fareRows[index].provider)
-                }
-                answered = true
-            } else if let pair = FareSample.pairSummary(samples,for:apps,now:now) {
-                summary = pair
-            } else if apps.count == 1 {
-                answered = samples.first?.reading.matched == true && samples.first?.reading.amount != nil
-                summary = answered ? "Verified route estimate." : "I couldn’t verify both stops and a stable fare."
-            } else {
-                let found = fareRows.filter { $0.amount != nil }.count
-                let count = fareRows.filter(\.verified).count
-                summary = "Found " + String(found) + " of " + String(apps.count) + " estimates. " + String(count) + " verified. Too little evidence to name the cheapest."
-            }
-            let outcome = comparison != nil ? "all compared" : "no overall ranking"
-            progress(summary + " No ride booked.",code:"results " + codes.joined(separator:" / ") + " / " + outcome)
-            return
-        }
-        if !pages.isEmpty {
-            try Task.checkCancellation()
-            progress("Returning to ios-use…",code:"screens stable")
-            let returned = await offMain { reader.returnToReader() }
-            for _ in 0..<12 where UIApplication.shared.applicationState != .active {
-                try await Task.sleep(for:.milliseconds(150))
-            }
-            guard !reader.cancelled else { throw CancellationError() }
-            await closeSession(reader)
-            let front = UIApplication.shared.applicationState == .active
-            progress("Finding supporting text…",code:"return \(returned) front \(front)")
-            var hits = 0
-            var quality = ""
-            var directAnswer: String?
-            for page in pages {
-                try Task.checkCancellation()
-                record("Select evidence from " + page.app.rawValue)
-                let selected = front ? try? await ScreenReader(engine:self.inference).answer(request,from:page) : nil
-                try Task.checkCancellation()
-                if let selected, !selected.isEmpty {
-                    if pages.count == 1 {
-                        let lines = selected.filter { $0.caseInsensitiveCompare(page.app.rawValue) != .orderedSame }
-                        let facts = lines.isEmpty ? selected : lines
-                        directAnswer = facts.prefix(3).joined(separator:" · ")
-                        steps += facts.dropFirst(3)
-                    } else {
-                        steps.append(page.app.rawValue + " • " + selected.joined(separator:" · "))
-                    }
-                    hits += 1
-                    #if DEBUG
-                    if diagnostic && page.app == .weather && pages.count == 1 {
-                        let answer = directAnswer ?? ""
-                        quality = " temperature " + String(answer.contains("°")) +
-                                  " precipitation " + String(answer.localizedCaseInsensitiveContains("rain"))
-                    }
-                    if diagnostic && page.app == .clock && pages.count == 1 {
-                        let tabs = ["world clock","alarm","stopwatch","timer"]
-                        let choices = selected.map { $0.lowercased() }
-                        let found = tabs.filter { name in choices.contains { $0.hasPrefix(name) } }.count
-                        quality = " expected tabs " + String(found) + " of 4 selected " + String(choices.count)
-                    }
-                    #endif
-                } else {
-                    steps.append(page.app.rawValue + " • No matching evidence on this screen.")
-                }
-            }
-            answered = hits == pages.count
-            progress(answered ? (directAnswer ?? "Here’s what I found.") : "I couldn’t verify the answer on the visible screen.",code:"pages \(pages.count) front \(front) selected \(hits)" + quality)
-            return
-        }
-        _ = await offMain { reader.returnToReader() }
-        answered = true
-        progress(apps.contains(where: \.ride) ? "Read-only check complete. No verified fares to compare." :
-                    (place == nil ? "Screen checked." : "Verified in Maps • " + (place?.name ?? "")),
-                 code:"observed " + apps.map(\.rawValue).joined(separator:",") + " " + last)
-    }
-    #endif
 }
+#endif

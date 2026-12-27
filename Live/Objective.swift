@@ -41,51 +41,86 @@ struct ObjectiveScope: Sendable {
         return String(input[span])
     }
 
+    // Sol supplies the operation and typed arguments. The executor checks
+    // magnitudes, dependencies and units, and performs the arithmetic locally.
+    init(goal:String,interval literal:String?,route:RouteInput?,mode:TravelMode?,
+         unit:String?,local:Bool,future:Bool) throws {
+        let seconds = literal.flatMap { TimerRequest.quotedDuration($0,in:goal)?.seconds }
+        guard local || future || unit != nil, (literal == nil) == (seconds == nil),
+              (route == nil) == (mode == nil), route == nil || seconds == nil,
+              (!future && unit == nil) || route != nil || seconds != nil,
+              unit == nil || ["hours","minutes","seconds"].contains(unit ?? "") else { throw IntentGate.unsupported }
+        self.goal = goal
+        interval = seconds
+        self.route = route
+        self.mode = mode
+        self.unit = unit
+        self.local = local
+        self.future = future
+        clock = false
+        forecast = false
+        weatherQuestion = ""
+        webQuery = nil
+        tabChange = false
+        deadline = ProcessInfo.processInfo.systemUptime + 180
+    }
+
+    // Offline engines only.
     init?(_ request:String, allowed:Set<PhoneApp>) {
-        let text = request.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard (try? IntentGate.check(text)) != nil else { return nil }
+        let original = request.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !ChatContext.asksAboutHistory(original), (try? IntentGate.check(original)) != nil else { return nil }
+        let boundary = original.range(of:#"[,;]?\s+(?:and|then)\s+(?:(?:then|also)\s+)?(?=(?:what|when|how|give|tell|check|show|convert|calculate|search|look)\b)"#,options:[.caseInsensitive,.regularExpression])
+        var first = String(original[..<(boundary?.lowerBound ?? original.endIndex)])
+        var last = boundary.map { String(original[$0.upperBound...]) } ?? ""
+        var query:String?
+        do {
+            if case .web(let term) = try PhoneTool.parse(first) { query = term; first = "" }
+            if !last.isEmpty, case .web(let term) = try PhoneTool.parse(last) {
+                guard query == nil else { return nil }
+                query = term
+                last = ""
+            }
+        } catch { return nil }
+        // A search phrase is opaque data. Its words cannot enable a second
+        // tool, supply a place or shift the time calculation.
+        let text = query == nil ? original : first + last
+        guard !text.isEmpty else { return nil }
         func match(_ pattern:String) -> Bool {
             text.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
         }
         // A direct write, a negation or a ride is never expanded into smaller tasks.
         guard !match(#"\b(?:no|not|never|don’t|without|except|timer|note|camera|uber|lyft|waymo|rides?)\b"#) else { return nil }
-        let change = match(#"\b(?:switch to|show|open|go to|select|view)\b"#) && match(#"\btab\b"#)
+        let change = match(#"^(?:(?:can|could|would|will) you )?(?:please )?(?:in (?:the )?clock(?: app)?,? )?(?:switch to|show|open|go to|select|view)\b"#) && match(#"\btab\b"#)
         let clock = IntentGate.containsWord("Clock",in:text) && allowed.contains(.clock)
+        if change && query != nil { return nil }
         let local = match(#"\b(?:local time|current time|time is it|time now|date today|today.s date)\b"#)
         let asksTime = match(#"\b(?:what time|when|how late|arrival time|finish time)\b"#)
         let future = asksTime && !local && !match(#"\b(?:ago|before|yesterday|earlier)\b"#)
         let unit = Self.part(text,#"\b(?:how many|convert (?:it )?to|in|into) +(seconds?|minutes?|hours?)\b"#)?.lowercased()
         let timePhrase = Self.part(text,#"(?<![\w.+−-])((?:[0-9]{1,4} *(?:hours?|minutes?|seconds?|hrs?|mins?|secs?)\b)(?:(?:,? (?:and )?)[0-9]{1,4} *(?:hours?|minutes?|seconds?|hrs?|mins?|secs?)\b)*)"#)
         let interval = timePhrase.flatMap { try? TimerRequest.parse("timer for "+$0)?.seconds }
-        let split = text.range(of:#"[,;]?\s+(?:and|then)\s+(?:(?:then|also)\s+)?(?=(?:what|when|how|give|tell|check|show|convert|calculate|search|look)\b)"#,options:[.caseInsensitive,.regularExpression])
-        let first = String(text[..<(split?.lowerBound ?? text.endIndex)])
-        let last = split.map { String(text[$0.upperBound...]) } ?? ""
         let routeText = TravelMode.parse(first) != nil ? first : last
         let trip = RouteInput.parse(routeText)
         let mode = TravelMode.parse(routeText)
         let weatherText = PhoneApp.inspectionSources(first) == [.weather] ? first : last
         let forecast = allowed.contains(.weather) && PhoneApp.inspectionSources(weatherText) == [.weather]
-        let query = [first,last].compactMap { part -> String? in
-            guard !part.isEmpty, case .web(let term) = try? PhoneTool.parse(part) else { return nil }
-            return term
-        }.first
         if (local || future) && match(#"\b(?:time (?:is it )?(?:in|for)|instead|but|except|not|yesterday|ago)\b"#) { return nil }
-        if local && !future && !clock && !forecast && query == nil && trip == nil && (split != nil || match(#"\band\b"#)) { return nil }
+        if local && !future && !clock && !forecast && query == nil && trip == nil && (boundary != nil || match(#"\band\b"#)) { return nil }
         guard (clock && change) || local || ((unit != nil || future) && (interval != nil || trip != nil)) else { return nil }
-        guard !change || clock, !clock || !change || (split == nil && !local),
+        guard !change || clock, !clock || !change || (boundary == nil && !local),
               !match(#"\b(?:tomorrow|next week|yesterday|am|pm|midnight|noon)\b"#),
               !match(#"\b(?:open|launch|switch|start|set|create)\b"#) || change || match(#"\bstart now\b"#),
               trip == nil || (allowed.contains(.maps) && mode != nil && interval == nil),
-              query == nil || split != nil, !match(#"\b(?:web|online|internet)\b"#) || query != nil else { return nil }
+              query == nil || boundary != nil, !match(#"\b(?:web|online|internet)\b"#) || query != nil else { return nil }
         if let timePhrase, let rest = text.range(of:timePhrase) {
             guard !text[rest.upperBound...].contains(where:\.isNumber) else { return nil }
         }
-        if let split, !last.isEmpty {
+        if boundary != nil, !last.isEmpty {
             // Reject an unaccounted second command before invoking any provider.
-            guard !text[split.upperBound...].contains(" and "),
+            guard !last.lowercased().contains(" and "),
                   forecast || clock || query != nil || trip != nil || interval != nil else { return nil }
         }
-        self.goal=text
+        self.goal=original
         self.route=trip
         self.mode=mode
         self.interval=interval
@@ -151,7 +186,7 @@ struct ObjectiveState: Sendable {
     }
     var complete:Bool { !facts.isEmpty && missing.isEmpty }
     enum Decision:Equatable { case use(CapabilityID),finish,stop }
-    mutating func propose(using engine:any LocalInference) async throws -> Decision {
+    mutating func propose(using engine:any ChatInference) async throws -> Decision {
         try Task.checkCancellation()
         guard history.count < 8, ProcessInfo.processInfo.systemUptime < scope.deadline else { return .stop }
         if complete { return .finish }
@@ -170,6 +205,7 @@ struct ObjectiveState: Sendable {
         struct Pick:Decodable { let label:String }
         let result = try await engine.reply(.choice,instructions:prompt,input:inputs)
         try Task.checkCancellation()
+        guard ProcessInfo.processInfo.systemUptime < scope.deadline else { return .stop }
         let name = try JSONDecoder().decode(Pick.self,from:result).label
         if name == "STOP" { return .stop }
         if let op = CapabilityID(rawValue:name), available.contains(op) { return .use(op) }

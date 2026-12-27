@@ -1,0 +1,130 @@
+[
+    {
+        "inputTokens": 144,
+        "name": "ocr-typo",
+        "expected": 1,
+        "selected": 1,
+        "image": false,
+        "ms": 1057
+    },
+    {
+        "inputTokens": 586,
+        "name": "ocr-typo",
+        "expected": 1,
+        "selected": 1,
+        "image": true,
+        "ms": 1475
+    },
+    {
+        "inputTokens": 586,
+        "name": "discount-first",
+        "expected": 2,
+        "selected": 2,
+        "image": true,
+        "ms": 1024
+    },
+    {
+        "inputTokens": 144,
+        "name": "discount-first",
+        "expected": 2,
+        "selected": 2,
+        "image": false,
+        "ms": 1146
+    },
+    {
+        "inputTokens": 142,
+        "name": "average",
+        "expected": 1,
+        "selected": 1,
+        "image": false,
+        "ms": 1040
+    },
+    {
+        "inputTokens": 584,
+        "name": "average",
+        "expected": 1,
+        "selected": 1,
+        "image": true,
+        "ms": 1213
+    },
+    {
+        "inputTokens": 584,
+        "name": "no-current",
+        "expected": 0,
+        "selected": 0,
+        "image": true,
+        "ms": 1355
+    },
+    {
+        "inputTokens": 142,
+        "name": "no-current",
+        "expected": 0,
+        "selected": 0,
+        "image": false,
+        "ms": 1422
+    },
+    {
+        "inputTokens": 141,
+        "name": "pair-a",
+        "expected": 1,
+        "selected": 1,
+        "image": false,
+        "ms": 1958
+    },
+    {
+        "inputTokens": 583,
+        "name": "pair-a",
+        "expected": 1,
+        "selected": 1,
+        "image": true,
+        "ms": 971
+    },
+    {
+        "inputTokens": 583,
+        "name": "pair-b",
+        "expected": 2,
+        "selected": 2,
+        "image": true,
+        "ms": 1309
+    },
+    {
+        "inputTokens": 141,
+        "name": "pair-b",
+        "expected": 2,
+        "selected": 1,
+        "image": false,
+        "ms": 1420
+    },
+    {
+        "inputTokens": 141,
+        "name": "neither-current",
+        "expected": 0,
+        "selected": 1,
+        "image": false,
+        "ms": 1410
+    },
+    {
+        "inputTokens": 583,
+        "name": "neither-current",
+        "expected": 0,
+        "selected": 0,
+        "image": true,
+        "ms": 1277
+    },
+    {
+        "inputTokens": 583,
+        "name": "ambiguous",
+        "expected": 0,
+        "selected": 1,
+        "image": true,
+        "ms": 1006
+    },
+    {
+        "inputTokens": 141,
+        "name": "ambiguous",
+        "expected": 0,
+        "selected": 1,
+        "image": false,
+        "ms": 938
+    }
+]

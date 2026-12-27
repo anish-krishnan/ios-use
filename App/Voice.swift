@@ -26,8 +26,7 @@ struct RunPhoneTask: AppIntent {
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     @Parameter(title: "Request", requestValueDialog:"What should ios-use check?") var request: String
     @MainActor func perform() async throws -> some IntentResult {
-        if try PhoneTool.parse(request) == nil { try IntentGate.check(request) }
-        VoiceInbox.shared.receive(request)
+        VoiceInbox.shared.receive(try IntentGate.message(request))
         return .result()
     }
 }

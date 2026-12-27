@@ -2,7 +2,19 @@ import SwiftUI
 
 @main
 struct IOSUseApp: App {
-    var body: some Scene { WindowGroup { Dashboard() } }
+    var body: some Scene {
+        WindowGroup {
+            #if DEBUG && !targetEnvironment(simulator)
+            if CommandLine.arguments.contains("--check-scroll") {
+                ScrollFixture()
+            } else {
+                Dashboard()
+            }
+            #else
+            Dashboard()
+            #endif
+        }
+    }
 }
 
 private let paper = Color(red: 0.963, green: 0.958, blue: 0.93)
@@ -29,7 +41,25 @@ struct Dashboard: View {
         .onAppear {
             receiveVoice()
             #if DEBUG && !targetEnvironment(simulator)
-            if !liveTestStarted, let probe = CommandLine.arguments.first(where:{ ["--check-vision-native","--check-clock-recovery","--check-loop-route","--check-loop-local","--test-countdown-and-cancel","--check-natural-weather","--check-natural-forecast","--check-original-weather","--probe-notes","--probe-camera","--check-tool-web","--check-tool-open","--check-planned-web","--check-planned-open"].contains($0) }) {
+            if !liveTestStarted && CommandLine.arguments.contains("--connect-sol") {
+                liveTestStarted = true
+                agent.showChatGPT = true
+            } else if !liveTestStarted && CommandLine.arguments.contains("--check-sol") {
+                liveTestStarted = true
+                agent.solTest()
+            } else if !liveTestStarted && CommandLine.arguments.contains("--bench-interactions") {
+                liveTestStarted = true
+                agent.interactionTest()
+            } else if !liveTestStarted && CommandLine.arguments.contains("--bench-general") {
+                liveTestStarted = true
+                agent.generalTest()
+            } else if !liveTestStarted && CommandLine.arguments.contains("--bench-fare-inputs") {
+                liveTestStarted = true
+                agent.fareInputTest()
+            } else if !liveTestStarted && CommandLine.arguments.contains("--check-indexed") {
+                liveTestStarted = true
+                agent.indexedTest()
+            } else if !liveTestStarted, let probe = CommandLine.arguments.first(where:{ ["--check-vision-native","--check-clock-recovery","--check-loop-route","--check-loop-local","--test-countdown-and-cancel","--check-natural-weather","--check-natural-forecast","--check-original-weather","--probe-notes","--probe-camera","--check-tool-web","--check-tool-open","--check-planned-web","--check-planned-open"].contains($0) }) {
                 liveTestStarted = true
                 Task { try? await Task.sleep(for:.milliseconds(600)); agent.toolProbe(probe) }
             } else if !liveTestStarted, let flag = CommandLine.arguments.first(where:{ ["--bench-q35","--bench-vl"].contains($0) }) {
@@ -103,3 +133,19 @@ struct Dashboard: View {
         }
     }
 }
+
+#if DEBUG && !targetEnvironment(simulator)
+// Keep this screen isolated from the user's conversations. No buttons, web
+// content or editable fields. Test against the actual native list on iPhone.
+private struct ScrollFixture:View {
+    @StateObject private var agent = LiveAgent()
+    var body:some View {
+        List(1...60,id:\.self) { number in
+            Text("Trail \(number) · Elevation \(number * 11) m")
+                .frame(minHeight:58)
+        }
+        .listStyle(.plain)
+        .task { agent.scrollTest() }
+    }
+}
+#endif

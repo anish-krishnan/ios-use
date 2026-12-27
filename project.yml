@@ -18,8 +18,13 @@ targets:
       - path: App
         excludes: ["PlannerView.swift", "Trial.swift", "RunLog.swift", "Flow.swift"]
       - Tools/ChatBench.swift
+      - Tools/GeneralBench.swift
+      - Tools/InteractionBench.swift
       - Replay/Replay.swift
       - path: Replay/cases.json
+        buildPhase: resources
+      - path: AppKnowledge
+        type: folder
         buildPhase: resources
       - path: Replay/prompts
         type: folder
@@ -81,6 +86,8 @@ targets:
       - App/Flow.swift
       - App/ModelTransfer.swift
       - App/RunLog.swift
+      - App/ClockPolicy.m
+      - App/ClockPolicy.h
       - App/Screen.m
       - App/Screen.h
     settings:

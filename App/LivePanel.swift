@@ -34,7 +34,7 @@ struct LivePanel: View {
                             let showSavedPlaces = !turn.mapResults.isEmpty && (turn.id != agent.turns.last?.id || agent.places.isEmpty)
                             exchange(turn.id,turn.question,turn.calls,turn.answer,
                                      turn.details + (showSavedPlaces ? turn.mapResults : []),
-                                     turn.fares,running:false,sources:turn.sources)
+                                     turn.fares,running:false,sources:turn.sources,evidence:turn.phoneResult?.facts ?? [])
                             if let receipt = turn.timer { TimerCard(receipt:receipt) }
                         }
                         if agent.busy {
@@ -78,7 +78,7 @@ struct LivePanel: View {
             .safeAreaInset(edge:.bottom,spacing:0) {
                 composer
                     .padding(.horizontal,19)
-                    .padding(.bottom,editing ? 8 : 16)
+                    .padding(.bottom,editing ? 8 : 24)
             }
         }
         .ignoresSafeArea(.container, edges:.bottom)
@@ -116,6 +116,10 @@ struct LivePanel: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration:0.22),value:historyShown)
+        .alert("Allow this action?",isPresented:Binding(get:{ agent.actionPrompt != nil },set:{ _ in }),presenting:agent.actionPrompt) { _ in
+            Button("Allow once") { agent.chooseAction(true) }
+            Button("Cancel",role:.cancel) { agent.chooseAction(false) }
+        } message: { prompt in Text(verbatim:prompt) }
         .alert("Chat history",isPresented:Binding(get:{ agent.historyIssue != nil },set:{ if !$0 { agent.historyIssue = nil } })) {
             Button("OK",role:.cancel) {}
         } message: { Text(agent.historyIssue ?? "") }
@@ -203,7 +207,8 @@ struct LivePanel: View {
         }.padding(.horizontal,14).background(.white,in:RoundedRectangle(cornerRadius:17))
     }
 
-    private func exchange(_ id:UUID,_ question:String,_ calls:[String],_ answer:String,_ details:[String],_ fares:[FareRow],running:Bool,sources:[WebHit] = []) -> some View {
+    private func exchange(_ id:UUID,_ question:String,_ calls:[String],_ answer:String,_ details:[String],_ fares:[FareRow],running:Bool,sources:[WebHit] = [],
+                          evidence:[PhoneResult.Fact] = []) -> some View {
         VStack(alignment:.leading,spacing:13) {
             HStack {
                 Spacer(minLength:30)
@@ -218,6 +223,17 @@ struct LivePanel: View {
                             HStack(alignment:.firstTextBaseline) {
                                 Text(String(index+1)).monospacedDigit().foregroundStyle(.secondary)
                                 Text(verbatim:calls[index])
+                            }
+                        }
+                        if !evidence.isEmpty {
+                            Divider()
+                            Text("Phone results").font(.footnote.weight(.semibold))
+                            ForEach(evidence.indices,id:\.self) { index in
+                                let fact = evidence[index]
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(verbatim:fact.source).foregroundStyle(.secondary)
+                                    Text(verbatim:fact.value).textSelection(.enabled)
+                                }
                             }
                         }
                     }.font(.footnote).frame(maxWidth:.infinity,alignment:.leading).padding(.top,8)

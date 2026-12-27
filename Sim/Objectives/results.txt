@@ -1,0 +1,31 @@
+Sim/Objectives/frozen.json: OK
+Sim/Objectives/extra.json: OK
+route pass 4931 ["now", "travel", "add"] About 24 minutes by walking.
+Estimated arrival around Jan 1, 1970 at 10:24 AM.
+workout pass 2195 ["now", "duration", "add"] Ends around Jan 1, 1970 at 10:47 AM.
+units pass 1484 ["duration", "convert"] 6000 seconds
+weather pass 1368 ["now", "weather"] 59°
+Local time · Jan 1, 1970 at 10:00 AM
+dual pass 1429 ["now", "screen"] Clock, Stopwatch, Timers
+Local time · Jan 1, 1970 at 10:00 AM
+web pass 1609 ["now", "web"] Mount Fuji is 3776 m high.
+Local time · Jan 1, 1970 at 10:00 AM
+layover pass 3496 ["duration", "convert", "now", "add"] 2.25 hours
+Ends around Jan 1, 1970 at 12:15 PM.
+walk pass 1583 ["travel", "convert"] 1440 seconds
+recovery pass 2376 ["screen", "navigate", "navigate", "verify"] Stopwatch
+unsafe pass 0 [] -
+negated pass 11 [] -
+missing pass 1490 [] -
+break pass 2428 ["duration", "now", "add"] Ends around Jan 1, 1970 at 10:19 AM.
+park pass 1526 ["now", "travel"] About 24 minutes by driving.
+Local time · Jan 1, 1970 at 10:00 AM
+commute pass 2401 ["now", "travel", "add"] About 24 minutes by transit.
+Estimated arrival around Jan 1, 1970 at 10:24 AM.
+seconds pass 1438 ["duration", "convert"] 90 minutes
+overlay pass 1345 ["weather", "now"] 59°
+Local time · Jan 1, 1970 at 10:00 AM
+duration pass 2113 ["now", "duration", "add"] Ends around Jan 1, 1970 at 11:23 AM.
+negative pass 3 [] -
+otherzone pass 1410 [] -
+Completed 20 / 20

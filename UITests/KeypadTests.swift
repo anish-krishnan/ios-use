@@ -38,6 +38,8 @@ final class KeypadTests: XCTestCase {
 extension KeypadTests {
     @MainActor func testChatAndTrace() {
         let app = XCUIApplication()
+        // Exercise offline behavior without requiring a ChatGPT account.
+        app.launchArguments += ["-ios-use.chatEngine.v2","apple"]
         app.launch()
         let input = app.descendants(matching:.any).matching(identifier:"live.prompt").firstMatch
         XCTAssertTrue(input.waitForExistence(timeout:6))
@@ -73,6 +75,8 @@ extension KeypadTests {
 extension KeypadTests {
     @MainActor func testHistoryReopensAndDeletesAcrossLaunches() {
         let app = XCUIApplication()
+        // Exercise offline behavior without requiring a ChatGPT account.
+        app.launchArguments += ["-ios-use.chatEngine.v2","apple"]
         app.launch()
         let input = app.descendants(matching:.any).matching(identifier:"live.prompt").firstMatch
         let history = app.buttons["Chat history"]
@@ -137,6 +141,9 @@ extension KeypadTests {
         let picker = app.buttons["live.model"]
         XCTAssertTrue(picker.waitForExistence(timeout:8))
         picker.tap()
+        let sol = app.buttons["model.sol"]
+        XCTAssertTrue(sol.waitForExistence(timeout:5))
+        XCTAssertTrue(sol.label.contains("GPT-6.2 Sol"))
         let apple = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Apple Intelligence")).firstMatch
         XCTAssertTrue(apple.waitForExistence(timeout:5))
         let qwen = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Qwen3-VL 4B")).firstMatch
@@ -196,6 +203,8 @@ extension KeypadTests {
     @MainActor private func checkTimer(simulating:Bool) throws {
         let app = XCUIApplication()
         if simulating { app.launchArguments = ["--simulate-timer-service"] }
+        // Exercise offline behavior without requiring a ChatGPT account.
+        app.launchArguments += ["-ios-use.chatEngine.v2","apple"]
         app.launch()
         let input = app.descendants(matching:.any).matching(identifier:"live.prompt").firstMatch
         XCTAssertTrue(input.waitForExistence(timeout:6))

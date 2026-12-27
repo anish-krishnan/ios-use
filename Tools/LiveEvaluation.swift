@@ -8,7 +8,7 @@ import Foundation
         let engine = QwenRunner(file:url,weights:family)
         print(family.title)
         #else
-        let engine: (any LocalInference)? = nil
+        let engine: (any ChatInference)? = nil
         print("Apple Intelligence")
         #endif
         let trip = RouteInput(pickup:"Ferry Building, San Francisco",dropoff:"SFO")

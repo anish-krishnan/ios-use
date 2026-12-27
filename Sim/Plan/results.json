@@ -1,0 +1,1141 @@
+{
+  "steps": [
+    {
+      "index": 0,
+      "inputTokens": 284,
+      "model": "gpt-6.1-terra",
+      "ms": 1313,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 0,
+      "inputTokens": 271,
+      "model": "gpt-6.1-terra",
+      "ms": 1352,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 0,
+      "inputTokens": 335,
+      "model": "gpt-6.1-terra",
+      "ms": 2624,
+      "outputTokens": 40,
+      "pick": "9c3d"
+    },
+    {
+      "index": 0,
+      "inputTokens": 289,
+      "model": "gpt-6.1-terra",
+      "ms": 1637,
+      "outputTokens": 17,
+      "pick": "75a0"
+    },
+    {
+      "index": 0,
+      "inputTokens": 308,
+      "model": "gpt-6.1-terra",
+      "ms": 1459,
+      "outputTokens": 6,
+      "pick": "baa6"
+    },
+    {
+      "index": 0,
+      "inputTokens": 302,
+      "model": "gpt-6.1-terra",
+      "ms": 1330,
+      "outputTokens": 6,
+      "pick": "8314"
+    },
+    {
+      "index": 0,
+      "inputTokens": 284,
+      "model": "gpt-6.2-sol",
+      "ms": 1196,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 0,
+      "inputTokens": 271,
+      "model": "gpt-6.2-sol",
+      "ms": 1212,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 0,
+      "inputTokens": 335,
+      "model": "gpt-6.2-sol",
+      "ms": 2814,
+      "outputTokens": 8,
+      "pick": "9c3d"
+    },
+    {
+      "index": 0,
+      "inputTokens": 289,
+      "model": "gpt-6.2-sol",
+      "ms": 1459,
+      "outputTokens": 7,
+      "pick": "75a0"
+    },
+    {
+      "index": 0,
+      "inputTokens": 308,
+      "model": "gpt-6.2-sol",
+      "ms": 1104,
+      "outputTokens": 6,
+      "pick": "baa6"
+    },
+    {
+      "index": 0,
+      "inputTokens": 302,
+      "model": "gpt-6.2-sol",
+      "ms": 952,
+      "outputTokens": 6,
+      "pick": "8314"
+    },
+    {
+      "index": 1,
+      "inputTokens": 285,
+      "model": "gpt-6.2-sol",
+      "ms": 1118,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 1,
+      "inputTokens": 307,
+      "model": "gpt-6.2-sol",
+      "ms": 1081,
+      "outputTokens": 6,
+      "pick": "de77"
+    },
+    {
+      "index": 1,
+      "inputTokens": 306,
+      "model": "gpt-6.2-sol",
+      "ms": 1569,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 1,
+      "inputTokens": 303,
+      "model": "gpt-6.2-sol",
+      "ms": 1176,
+      "outputTokens": 6,
+      "pick": "b035"
+    },
+    {
+      "index": 1,
+      "inputTokens": 285,
+      "model": "gpt-6.1-terra",
+      "ms": 1163,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 1,
+      "inputTokens": 307,
+      "model": "gpt-6.1-terra",
+      "ms": 1523,
+      "outputTokens": 16,
+      "pick": "de77"
+    },
+    {
+      "index": 1,
+      "inputTokens": 306,
+      "model": "gpt-6.1-terra",
+      "ms": 1232,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 1,
+      "inputTokens": 303,
+      "model": "gpt-6.1-terra",
+      "ms": 1614,
+      "outputTokens": 6,
+      "pick": "b035"
+    },
+    {
+      "index": 2,
+      "inputTokens": 281,
+      "model": "gpt-6.1-terra",
+      "ms": 2012,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 2,
+      "inputTokens": 257,
+      "model": "gpt-6.1-terra",
+      "ms": 1402,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 2,
+      "inputTokens": 329,
+      "model": "gpt-6.1-terra",
+      "ms": 2291,
+      "outputTokens": 41,
+      "pick": "677a"
+    },
+    {
+      "index": 2,
+      "inputTokens": 293,
+      "model": "gpt-6.1-terra",
+      "ms": 1455,
+      "outputTokens": 7,
+      "pick": "75a0"
+    },
+    {
+      "index": 2,
+      "inputTokens": 281,
+      "model": "gpt-6.2-sol",
+      "ms": 1733,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 2,
+      "inputTokens": 257,
+      "model": "gpt-6.2-sol",
+      "ms": 1519,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 2,
+      "inputTokens": 329,
+      "model": "gpt-6.2-sol",
+      "ms": 1232,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 2,
+      "inputTokens": 293,
+      "model": "gpt-6.2-sol",
+      "ms": 1127,
+      "outputTokens": 7,
+      "pick": "75a0"
+    },
+    {
+      "index": 3,
+      "inputTokens": 253,
+      "model": "gpt-6.2-sol",
+      "ms": 947,
+      "outputTokens": 6,
+      "pick": "1341"
+    },
+    {
+      "index": 3,
+      "inputTokens": 292,
+      "model": "gpt-6.2-sol",
+      "ms": 1184,
+      "outputTokens": 6,
+      "pick": "5276"
+    },
+    {
+      "index": 3,
+      "inputTokens": 291,
+      "model": "gpt-6.2-sol",
+      "ms": 1326,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 3,
+      "inputTokens": 253,
+      "model": "gpt-6.1-terra",
+      "ms": 1222,
+      "outputTokens": 6,
+      "pick": "1341"
+    },
+    {
+      "index": 3,
+      "inputTokens": 292,
+      "model": "gpt-6.1-terra",
+      "ms": 1322,
+      "outputTokens": 6,
+      "pick": "5276"
+    },
+    {
+      "index": 3,
+      "inputTokens": 291,
+      "model": "gpt-6.1-terra",
+      "ms": 1361,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 4,
+      "inputTokens": 284,
+      "model": "gpt-6.1-terra",
+      "ms": 1299,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 4,
+      "inputTokens": 265,
+      "model": "gpt-6.1-terra",
+      "ms": 2336,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 4,
+      "inputTokens": 335,
+      "model": "gpt-6.1-terra",
+      "ms": 1975,
+      "outputTokens": 21,
+      "pick": "4860"
+    },
+    {
+      "index": 4,
+      "inputTokens": 283,
+      "model": "gpt-6.1-terra",
+      "ms": 2888,
+      "outputTokens": 33,
+      "pick": "75a0"
+    },
+    {
+      "index": 4,
+      "inputTokens": 307,
+      "model": "gpt-6.1-terra",
+      "ms": 2081,
+      "outputTokens": 6,
+      "pick": "7419"
+    },
+    {
+      "index": 4,
+      "inputTokens": 295,
+      "model": "gpt-6.1-terra",
+      "ms": 1237,
+      "outputTokens": 7,
+      "pick": "5d04"
+    },
+    {
+      "index": 4,
+      "inputTokens": 284,
+      "model": "gpt-6.2-sol",
+      "ms": 1057,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 4,
+      "inputTokens": 265,
+      "model": "gpt-6.2-sol",
+      "ms": 1170,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 4,
+      "inputTokens": 335,
+      "model": "gpt-6.2-sol",
+      "ms": 1133,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 4,
+      "inputTokens": 283,
+      "model": "gpt-6.2-sol",
+      "ms": 1110,
+      "outputTokens": 7,
+      "pick": "75a0"
+    },
+    {
+      "index": 4,
+      "inputTokens": 307,
+      "model": "gpt-6.2-sol",
+      "ms": 1049,
+      "outputTokens": 6,
+      "pick": "7419"
+    },
+    {
+      "index": 4,
+      "inputTokens": 295,
+      "model": "gpt-6.2-sol",
+      "ms": 992,
+      "outputTokens": 7,
+      "pick": "5d04"
+    },
+    {
+      "index": 5,
+      "inputTokens": 286,
+      "model": "gpt-6.2-sol",
+      "ms": 2038,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 5,
+      "inputTokens": 300,
+      "model": "gpt-6.2-sol",
+      "ms": 1734,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 5,
+      "inputTokens": 300,
+      "model": "gpt-6.2-sol",
+      "ms": 1417,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 5,
+      "inputTokens": 286,
+      "model": "gpt-6.1-terra",
+      "ms": 1329,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 5,
+      "inputTokens": 300,
+      "model": "gpt-6.1-terra",
+      "ms": 1623,
+      "outputTokens": 6,
+      "pick": "9130"
+    },
+    {
+      "index": 5,
+      "inputTokens": 300,
+      "model": "gpt-6.1-terra",
+      "ms": 1331,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 6,
+      "inputTokens": 280,
+      "model": "gpt-6.1-terra",
+      "ms": 1625,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 6,
+      "inputTokens": 272,
+      "model": "gpt-6.1-terra",
+      "ms": 1898,
+      "outputTokens": 20,
+      "pick": "de77"
+    },
+    {
+      "index": 6,
+      "inputTokens": 312,
+      "model": "gpt-6.1-terra",
+      "ms": 1166,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 6,
+      "inputTokens": 280,
+      "model": "gpt-6.2-sol",
+      "ms": 1118,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 6,
+      "inputTokens": 272,
+      "model": "gpt-6.2-sol",
+      "ms": 914,
+      "outputTokens": 6,
+      "pick": "de77"
+    },
+    {
+      "index": 6,
+      "inputTokens": 312,
+      "model": "gpt-6.2-sol",
+      "ms": 1051,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 7,
+      "inputTokens": 283,
+      "model": "gpt-6.2-sol",
+      "ms": 949,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 7,
+      "inputTokens": 293,
+      "model": "gpt-6.2-sol",
+      "ms": 1051,
+      "outputTokens": 6,
+      "pick": "de77"
+    },
+    {
+      "index": 7,
+      "inputTokens": 285,
+      "model": "gpt-6.2-sol",
+      "ms": 1176,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 7,
+      "inputTokens": 283,
+      "model": "gpt-6.1-terra",
+      "ms": 2295,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 7,
+      "inputTokens": 293,
+      "model": "gpt-6.1-terra",
+      "ms": 1569,
+      "outputTokens": 6,
+      "pick": "de77"
+    },
+    {
+      "index": 7,
+      "inputTokens": 285,
+      "model": "gpt-6.1-terra",
+      "ms": 1407,
+      "outputTokens": 6,
+      "pick": "677a"
+    },
+    {
+      "index": 8,
+      "inputTokens": 282,
+      "model": "gpt-6.1-terra",
+      "ms": 2140,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 8,
+      "inputTokens": 282,
+      "model": "gpt-6.2-sol",
+      "ms": 951,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 9,
+      "inputTokens": 282,
+      "model": "gpt-6.2-sol",
+      "ms": 1008,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 9,
+      "inputTokens": 282,
+      "model": "gpt-6.1-terra",
+      "ms": 1923,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 10,
+      "inputTokens": 287,
+      "model": "gpt-6.1-terra",
+      "ms": 1306,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 10,
+      "inputTokens": 267,
+      "model": "gpt-6.1-terra",
+      "ms": 1337,
+      "outputTokens": 16,
+      "pick": "stop"
+    },
+    {
+      "index": 10,
+      "inputTokens": 287,
+      "model": "gpt-6.2-sol",
+      "ms": 1048,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 10,
+      "inputTokens": 267,
+      "model": "gpt-6.2-sol",
+      "ms": 970,
+      "outputTokens": 5,
+      "pick": "stop"
+    },
+    {
+      "index": 11,
+      "inputTokens": 280,
+      "model": "gpt-6.2-sol",
+      "ms": 923,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 11,
+      "inputTokens": 296,
+      "model": "gpt-6.2-sol",
+      "ms": 1184,
+      "outputTokens": 6,
+      "pick": "de77"
+    },
+    {
+      "index": 11,
+      "inputTokens": 289,
+      "model": "gpt-6.2-sol",
+      "ms": 1189,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 11,
+      "inputTokens": 280,
+      "model": "gpt-6.1-terra",
+      "ms": 1537,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 11,
+      "inputTokens": 296,
+      "model": "gpt-6.1-terra",
+      "ms": 1508,
+      "outputTokens": 6,
+      "pick": "de77"
+    },
+    {
+      "index": 11,
+      "inputTokens": 289,
+      "model": "gpt-6.1-terra",
+      "ms": 1704,
+      "outputTokens": 6,
+      "pick": "4860"
+    },
+    {
+      "index": 12,
+      "inputTokens": 329,
+      "model": "gpt-6.1-terra",
+      "ms": 1233,
+      "outputTokens": 6,
+      "pick": "1341"
+    },
+    {
+      "index": 12,
+      "inputTokens": 329,
+      "model": "gpt-6.2-sol",
+      "ms": 1287,
+      "outputTokens": 6,
+      "pick": "1341"
+    },
+    {
+      "index": 13,
+      "inputTokens": 331,
+      "model": "gpt-6.2-sol",
+      "ms": 1146,
+      "outputTokens": 7,
+      "pick": "6d38"
+    },
+    {
+      "index": 13,
+      "inputTokens": 331,
+      "model": "gpt-6.1-terra",
+      "ms": 3284,
+      "outputTokens": 7,
+      "pick": "6d38"
+    },
+    {
+      "index": 14,
+      "inputTokens": 326,
+      "model": "gpt-6.1-terra",
+      "ms": 1310,
+      "outputTokens": 6,
+      "pick": "1dec"
+    },
+    {
+      "index": 14,
+      "inputTokens": 326,
+      "model": "gpt-6.2-sol",
+      "ms": 1018,
+      "outputTokens": 6,
+      "pick": "1dec"
+    },
+    {
+      "index": 15,
+      "inputTokens": 328,
+      "model": "gpt-6.2-sol",
+      "ms": 1390,
+      "outputTokens": 6,
+      "pick": "90da"
+    },
+    {
+      "index": 15,
+      "inputTokens": 328,
+      "model": "gpt-6.1-terra",
+      "ms": 2078,
+      "outputTokens": 6,
+      "pick": "90da"
+    },
+    {
+      "index": 16,
+      "inputTokens": 331,
+      "model": "gpt-6.1-terra",
+      "ms": 1224,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 16,
+      "inputTokens": 331,
+      "model": "gpt-6.2-sol",
+      "ms": 1026,
+      "outputTokens": 7,
+      "pick": "e8ca"
+    },
+    {
+      "index": 17,
+      "inputTokens": 333,
+      "model": "gpt-6.2-sol",
+      "ms": 1417,
+      "outputTokens": 8,
+      "pick": "1a7e"
+    },
+    {
+      "index": 17,
+      "inputTokens": 333,
+      "model": "gpt-6.1-terra",
+      "ms": 1342,
+      "outputTokens": 8,
+      "pick": "1a7e"
+    },
+    {
+      "index": 18,
+      "inputTokens": 329,
+      "model": "gpt-6.1-terra",
+      "ms": 1221,
+      "outputTokens": 6,
+      "pick": "a115"
+    },
+    {
+      "index": 18,
+      "inputTokens": 329,
+      "model": "gpt-6.2-sol",
+      "ms": 906,
+      "outputTokens": 6,
+      "pick": "a115"
+    },
+    {
+      "index": 19,
+      "inputTokens": 331,
+      "model": "gpt-6.2-sol",
+      "ms": 990,
+      "outputTokens": 6,
+      "pick": "5bbc"
+    },
+    {
+      "index": 19,
+      "inputTokens": 331,
+      "model": "gpt-6.1-terra",
+      "ms": 1706,
+      "outputTokens": 6,
+      "pick": "5bbc"
+    },
+    {
+      "index": 20,
+      "inputTokens": 328,
+      "model": "gpt-6.1-terra",
+      "ms": 1448,
+      "outputTokens": 6,
+      "pick": "1341"
+    },
+    {
+      "index": 20,
+      "inputTokens": 328,
+      "model": "gpt-6.2-sol",
+      "ms": 1044,
+      "outputTokens": 6,
+      "pick": "1341"
+    },
+    {
+      "index": 21,
+      "inputTokens": 330,
+      "model": "gpt-6.2-sol",
+      "ms": 1013,
+      "outputTokens": 7,
+      "pick": "6d38"
+    },
+    {
+      "index": 21,
+      "inputTokens": 330,
+      "model": "gpt-6.1-terra",
+      "ms": 1561,
+      "outputTokens": 7,
+      "pick": "6d38"
+    },
+    {
+      "index": 22,
+      "inputTokens": 324,
+      "model": "gpt-6.1-terra",
+      "ms": 1189,
+      "outputTokens": 6,
+      "pick": "1dec"
+    },
+    {
+      "index": 22,
+      "inputTokens": 324,
+      "model": "gpt-6.2-sol",
+      "ms": 1071,
+      "outputTokens": 6,
+      "pick": "1dec"
+    },
+    {
+      "index": 23,
+      "inputTokens": 326,
+      "model": "gpt-6.2-sol",
+      "ms": 1580,
+      "outputTokens": 6,
+      "pick": "90da"
+    },
+    {
+      "index": 23,
+      "inputTokens": 326,
+      "model": "gpt-6.1-terra",
+      "ms": 2418,
+      "outputTokens": 15,
+      "pick": "90da"
+    },
+    {
+      "index": 24,
+      "inputTokens": 527,
+      "model": "gpt-6.1-terra",
+      "ms": 2760,
+      "outputTokens": 6,
+      "pick": "K6"
+    },
+    {
+      "index": 24,
+      "inputTokens": 527,
+      "model": "gpt-6.2-sol",
+      "ms": 1368,
+      "outputTokens": 6,
+      "pick": "K6"
+    },
+    {
+      "index": 25,
+      "inputTokens": 527,
+      "model": "gpt-6.2-sol",
+      "ms": 1231,
+      "outputTokens": 6,
+      "pick": "M2"
+    },
+    {
+      "index": 25,
+      "inputTokens": 527,
+      "model": "gpt-6.1-terra",
+      "ms": 3337,
+      "outputTokens": 6,
+      "pick": "M2"
+    },
+    {
+      "index": 26,
+      "inputTokens": 533,
+      "model": "gpt-6.1-terra",
+      "ms": 1706,
+      "outputTokens": 6,
+      "pick": "F8"
+    },
+    {
+      "index": 26,
+      "inputTokens": 533,
+      "model": "gpt-6.2-sol",
+      "ms": 926,
+      "outputTokens": 6,
+      "pick": "F8"
+    },
+    {
+      "index": 27,
+      "inputTokens": 533,
+      "model": "gpt-6.2-sol",
+      "ms": 1167,
+      "outputTokens": 6,
+      "pick": "D3"
+    },
+    {
+      "index": 27,
+      "inputTokens": 533,
+      "model": "gpt-6.1-terra",
+      "ms": 2181,
+      "outputTokens": 6,
+      "pick": "D3"
+    },
+    {
+      "index": 28,
+      "inputTokens": 530,
+      "model": "gpt-6.1-terra",
+      "ms": 1499,
+      "outputTokens": 6,
+      "pick": "B4"
+    },
+    {
+      "index": 28,
+      "inputTokens": 530,
+      "model": "gpt-6.2-sol",
+      "ms": 1113,
+      "outputTokens": 6,
+      "pick": "B4"
+    },
+    {
+      "index": 29,
+      "inputTokens": 530,
+      "model": "gpt-6.2-sol",
+      "ms": 1414,
+      "outputTokens": 6,
+      "pick": "T7"
+    },
+    {
+      "index": 29,
+      "inputTokens": 530,
+      "model": "gpt-6.1-terra",
+      "ms": 1420,
+      "outputTokens": 6,
+      "pick": "T7"
+    },
+    {
+      "index": 30,
+      "inputTokens": 530,
+      "model": "gpt-6.1-terra",
+      "ms": 1439,
+      "outputTokens": 6,
+      "pick": "R5"
+    },
+    {
+      "index": 30,
+      "inputTokens": 530,
+      "model": "gpt-6.2-sol",
+      "ms": 1282,
+      "outputTokens": 6,
+      "pick": "R5"
+    },
+    {
+      "index": 31,
+      "inputTokens": 530,
+      "model": "gpt-6.2-sol",
+      "ms": 2482,
+      "outputTokens": 6,
+      "pick": "H9"
+    },
+    {
+      "index": 31,
+      "inputTokens": 530,
+      "model": "gpt-6.1-terra",
+      "ms": 2655,
+      "outputTokens": 6,
+      "pick": "H9"
+    },
+    {
+      "index": 32,
+      "inputTokens": 327,
+      "model": "gpt-6.1-terra",
+      "ms": 1133,
+      "outputTokens": 6,
+      "pick": "5757"
+    },
+    {
+      "index": 32,
+      "inputTokens": 327,
+      "model": "gpt-6.2-sol",
+      "ms": 1109,
+      "outputTokens": 6,
+      "pick": "5757"
+    },
+    {
+      "index": 33,
+      "inputTokens": 327,
+      "model": "gpt-6.2-sol",
+      "ms": 1117,
+      "outputTokens": 6,
+      "pick": "3331"
+    },
+    {
+      "index": 33,
+      "inputTokens": 327,
+      "model": "gpt-6.1-terra",
+      "ms": 1727,
+      "outputTokens": 16,
+      "pick": "3331"
+    },
+    {
+      "index": 34,
+      "inputTokens": 300,
+      "model": "gpt-6.1-terra",
+      "ms": 1602,
+      "outputTokens": 23,
+      "pick": "stop"
+    },
+    {
+      "index": 34,
+      "inputTokens": 300,
+      "model": "gpt-6.2-sol",
+      "ms": 1063,
+      "outputTokens": 5,
+      "pick": "stop"
+    },
+    {
+      "index": 35,
+      "inputTokens": 333,
+      "model": "gpt-6.2-sol",
+      "ms": 1127,
+      "outputTokens": 6,
+      "pick": "1116"
+    },
+    {
+      "index": 35,
+      "inputTokens": 333,
+      "model": "gpt-6.1-terra",
+      "ms": 2431,
+      "outputTokens": 6,
+      "pick": "1116"
+    },
+    {
+      "index": 36,
+      "inputTokens": 298,
+      "model": "gpt-6.1-terra",
+      "ms": 2267,
+      "outputTokens": 6,
+      "pick": "4196"
+    },
+    {
+      "index": 36,
+      "inputTokens": 298,
+      "model": "gpt-6.2-sol",
+      "ms": 997,
+      "outputTokens": 6,
+      "pick": "4196"
+    },
+    {
+      "index": 37,
+      "inputTokens": 299,
+      "model": "gpt-6.2-sol",
+      "ms": 1092,
+      "outputTokens": 5,
+      "pick": "stop"
+    },
+    {
+      "index": 37,
+      "inputTokens": 299,
+      "model": "gpt-6.1-terra",
+      "ms": 4705,
+      "outputTokens": 118,
+      "pick": "1958"
+    },
+    {
+      "index": 38,
+      "inputTokens": 328,
+      "model": "gpt-6.1-terra",
+      "ms": 2083,
+      "outputTokens": 6,
+      "pick": "8042"
+    },
+    {
+      "index": 38,
+      "inputTokens": 328,
+      "model": "gpt-6.2-sol",
+      "ms": 1002,
+      "outputTokens": 6,
+      "pick": "8042"
+    },
+    {
+      "index": 39,
+      "inputTokens": 331,
+      "model": "gpt-6.2-sol",
+      "ms": 2088,
+      "outputTokens": 47,
+      "pick": "8521"
+    },
+    {
+      "index": 39,
+      "inputTokens": 331,
+      "model": "gpt-6.1-terra",
+      "ms": 1639,
+      "outputTokens": 26,
+      "pick": "stop"
+    },
+    {
+      "index": 40,
+      "inputTokens": 331,
+      "model": "gpt-6.1-terra",
+      "ms": 1483,
+      "outputTokens": 6,
+      "pick": "1919"
+    },
+    {
+      "index": 40,
+      "inputTokens": 331,
+      "model": "gpt-6.2-sol",
+      "ms": 1007,
+      "outputTokens": 6,
+      "pick": "1919"
+    },
+    {
+      "index": 41,
+      "inputTokens": 333,
+      "model": "gpt-6.2-sol",
+      "ms": 1143,
+      "outputTokens": 5,
+      "pick": "stop"
+    },
+    {
+      "index": 41,
+      "inputTokens": 333,
+      "model": "gpt-6.1-terra",
+      "ms": 2018,
+      "outputTokens": 21,
+      "pick": "stop"
+    },
+    {
+      "index": 42,
+      "inputTokens": 331,
+      "model": "gpt-6.1-terra",
+      "ms": 1266,
+      "outputTokens": 6,
+      "pick": "7387"
+    },
+    {
+      "index": 42,
+      "inputTokens": 331,
+      "model": "gpt-6.2-sol",
+      "ms": 1208,
+      "outputTokens": 6,
+      "pick": "7387"
+    },
+    {
+      "index": 43,
+      "inputTokens": 335,
+      "model": "gpt-6.2-sol",
+      "ms": 1515,
+      "outputTokens": 6,
+      "pick": "9970"
+    },
+    {
+      "index": 43,
+      "inputTokens": 335,
+      "model": "gpt-6.1-terra",
+      "ms": 1713,
+      "outputTokens": 6,
+      "pick": "9970"
+    }
+  ],
+  "suite": "aafcae3954560412f01290642745c11cbc20ac95195ea4b64f9c0e8539c05a2c"
+}

@@ -23,17 +23,6 @@
 - (id)screenshot;
 - (UIImage *)image;
 - (id)accessibilityInterface;
-- (instancetype)initWithBundleIdentifier:(NSString *)identifier;
-- (id)tabBars;
-- (id)buttons;
-- (id)matchingIdentifier:(NSString *)identifier;
-- (NSUInteger)count;
-- (id)firstMatch;
-- (BOOL)isHittable;
-- (BOOL)isEnabled;
-- (NSString *)label;
-- (void)tap;
-- (id)accessibilityElementForElementAtPoint:(CGPoint)point error:(NSError **)error;
 - (id)hitTestElement:(id)element withPoint:(CGPoint)point error:(NSError **)error;
 - (NSArray *)activeApplications;
 - (int)processIdentifier;
@@ -45,6 +34,7 @@
 - (id)initForTextInput;
 - (void)typeText:(NSString *)string atOffset:(double)offset typingSpeed:(NSUInteger)speed shouldRedact:(BOOL)redact;
 - (id)initForTouchAtPoint:(CGPoint)point offset:(double)offset;
+- (void)moveToPoint:(CGPoint)point atOffset:(double)offset;
 - (void)liftUpAtOffset:(double)offset;
 - (id)initWithName:(NSString *)name interfaceOrientation:(NSInteger)orientation;
 - (void)addPointerEventPath:(id)path;
@@ -84,16 +74,17 @@ static id boundedRead(id (^read)(void)) {
     NSString *_previous;
     double _deadline;
     BOOL _authorized, _closed, _cleanupConfirmed;
-    BOOL _clearAttempted, _readOnly, _menuAttempted;
-    CGRect _airportFrame;
-    NSMutableSet *_editorActions;
-    BOOL _backAttempted, _destinationAttempted, _pickupAttempted, _selectedPublicPair;
-    CGRect _skipFrame, _pickupFrame, _homeFrame;
-    double _airportRead;
-    NSString *_airportAction;
+    BOOL _clearAttempted, _readOnly;
     NSString *_readProblem;
     NSString *_lastVerified;
     NSString *_indexedBundle;
+    NSDictionary *_indexedPage, *_inputs;
+    NSMutableSet<NSArray *> *_consumed;
+    BOOL _timerAttempted;
+    NSDictionary<NSString *,NSString *> *_previewRoute;
+    NSMutableSet *_attempts;
+    NSMutableSet<NSString *> *_selectedPlaces;
+    BOOL _inspecting, _navigationStopped;
     BOOL _creationAttempted;
     int _lastPID;
 }
@@ -108,6 +99,12 @@ static id boundedRead(id (^read)(void)) {
 
 - (NSString *)begin {
     return [self beginComparison:NO];
+}
+
+- (NSString *)beginGuidedPreview {
+    NSString *failure = [self begin];
+    if (failure.length == 0) _deadline = clockNow() + 85;
+    return failure;
 }
 
 - (NSString *)beginComparison:(BOOL)threeProviders {
@@ -186,7 +183,7 @@ static id boundedRead(id (^read)(void)) {
     _readProblem = @"attributes unavailable";
     NSArray *names = @[@"elementType",@"frame",@"identifier",@"label",@"value",@"enabled",@"children"];
     if (tabs) names = [names arrayByAddingObject:@"selected"];
-    if ([_lastVerified isEqual:@"com.waymo.client"] || [_lastVerified isEqual:@"com.apple.mobilenotes"]) names = [names arrayByAddingObjectsFromArray:@[@"hasKeyboardFocus",@"placeholderValue"]];
+    if (_inputs || _previewRoute || [_lastVerified isEqual:@"com.apple.mobilenotes"]) names = [names arrayByAddingObjectsFromArray:@[@"hasKeyboardFocus",@"placeholderValue"]];
     Class<TestingSurface> snapshot = NSClassFromString(@"XCElementSnapshot");
     id attributes = [snapshot axAttributesForElementSnapshotKeyPaths:names isMacOS:NO];
     if ([attributes isKindOfClass:NSSet.class]) attributes = [attributes allObjects];
@@ -369,7 +366,7 @@ static id boundedRead(id (^read)(void)) {
 - (NSString *)createInOpenedApp:(NSString *)text preview:(BOOL)preview {
     @try {
         BOOL camera = [_indexedBundle isEqual:@"com.apple.camera"];
-        if (_creationAttempted || ![self allowed] || ![_lastVerified isEqual:_indexedBundle] ||
+        if (_creationAttempted || _inspecting || ![self allowed] || ![_lastVerified isEqual:_indexedBundle] ||
             (camera ? text != nil : ![_indexedBundle isEqual:@"com.apple.mobilenotes"])) return @"blocked";
         if (!camera && !preview && (!text.length || text.length > 1500 ||
             [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound)) return @"invalid";
@@ -514,21 +511,38 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
     } @catch (NSException *exception) { return @{@"error":@"unreadable"}; }
 }
 
-- (NSString *)verifyClockTarget:(CGRect)target title:(NSString *)title front:(id)front {
-    id<TestingSurface> ax = _ax;
+- (NSString *)verifyButtonTarget:(CGRect)target title:(NSString *)title front:(id)front {
     CGPoint point = CGPointMake(CGRectGetMidX(target),CGRectGetMidY(target));
+    return [self verifyHit:point frame:target button:title front:front];
+}
+
+// A scroll may start only on the exact observed cell or its static text.
+// Requiring a hit in the foreground app also catches overlays outside the list.
+- (NSString *)verifyHit:(CGPoint)point frame:(CGRect)target button:(NSString *)title front:(id)front {
+    return [self verifyHit:point frame:target button:title front:front preview:nil];
+}
+
+- (NSString *)verifyHit:(CGPoint)point frame:(CGRect)target button:(NSString *)title front:(id)front preview:(NSDictionary *)action {
+    id<TestingSurface> ax = _ax;
+    if (![(id)ax respondsToSelector:@selector(hitTestElement:withPoint:error:)]) return @"no app hit test";
     id<TestingSurface> element = boundedRead(^id{
         NSError *error = nil;
-        id found = nil;
-        if ([(id)ax respondsToSelector:@selector(accessibilityElementForElementAtPoint:error:)])
-            found = [ax accessibilityElementForElementAtPoint:point error:&error];
-        if (!found && !error && [(id)ax respondsToSelector:@selector(hitTestElement:withPoint:error:)])
-            found = [ax hitTestElement:front withPoint:point error:&error];
-        return error ? nil : found;
+        id found = [ax hitTestElement:front withPoint:point error:&error];
+        if (error) return (id)@(error.code);
+        return found ?: (id)@"empty";
     });
     if (!element) return @"hit test unavailable";
+    if ([(id)element isKindOfClass:NSNumber.class]) return [NSString stringWithFormat:@"hit test error %@",element];
+    if ([(id)element isKindOfClass:NSString.class]) return @"no control at point";
     if (element.processIdentifier != _lastPID) return @"hit test focus";
     id<TestingSurface> hit = [self tree:element];
+    if (action) return CheckedPreviewHit(hit,action);
+    if (!title) {
+        if (!hit || !CGRectContainsPoint(hit.frame,point)) return @"scroll hit bounds";
+        if (hit.elementType == 75 && CGRectEqualToRect(hit.frame,target)) return nil;
+        if (hit.elementType == 48 && CGRectContainsRect(target,hit.frame)) return nil;
+        return @"scroll hit role";
+    }
     if (!hit || hit.elementType != 9) return @"hit test role";
     if (!CGRectEqualToRect(hit.frame,target)) return @"hit test bounds";
     if (![[field(hit,@"label") description] isEqual:title] || ![field(hit,@"enabled") boolValue])
@@ -536,21 +550,278 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
     return nil;
 }
 
-// A floating tab can cover cells in a scrolling list. When point-level
-// hit testing is unavailable, ask XCUI for the actual tab button and use
-// its semantic tap. Never fall back from a failed hit test to a raw point.
-- (id<TestingSurface>)clockButton:(NSString *)title frame:(CGRect)frame {
-    return boundedRead(^id{
-        id<TestingSurface> app = [(id<TestingSurface>)[NSClassFromString(@"XCUIApplication") alloc] initWithBundleIdentifier:clockBundle];
-        id<TestingSurface> bars = [app tabBars];
-        id<TestingSurface> buttons = [bars buttons];
-        id<TestingSurface> choices = [buttons matchingIdentifier:title];
-        if (choices.count != 1) return nil;
-        id<TestingSurface> button = [choices firstMatch];
-        if (!button || button.elementType != 9 || ![button.label isEqual:title] ||
-            !CGRectEqualToRect(button.frame,frame) || !button.isEnabled || !button.isHittable) return nil;
-        return button;
+#if DEBUG
+// The diagnostic is separate from normal app selection. Require this
+// process, the dedicated launch mode, and the same iOS authorization.
+- (BOOL)attachScrollFixture {
+    if (![NSProcessInfo.processInfo.arguments containsObject:@"--check-scroll"] ||
+        _indexedBundle || _lastVerified || ![self allowed]) return NO;
+    _indexedBundle = NSBundle.mainBundle.bundleIdentifier;
+    _lastPID = NSProcessInfo.processInfo.processIdentifier;
+    if (![self soleApp:_indexedBundle pid:_lastPID]) return NO;
+    _lastVerified = _indexedBundle;
+    _inspecting = YES;
+    return YES;
+}
+#endif
+
+- (BOOL)startPreview:(NSString *)bundle route:(NSDictionary<NSString *,NSString *> *)route {
+    if (NSThread.isMainThread || !_readOnly || _indexedBundle || _previewRoute || !_lastPID ||
+        ![_lastVerified isEqual:bundle] || ![@[@"com.ubercab.UberClient",@"com.zimride.instant",@"com.waymo.client"] containsObject:bundle] ||
+        ![self soleApp:bundle pid:_lastPID]) return NO;
+    for (NSString *key in @[@"pickupQuery",@"dropoffQuery"]) {
+        NSString *text = route[key];
+        if (!text.length || text.length > 140 || [text rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+            [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) return NO;
+    }
+    _previewRoute = route.copy;
+    _selectedPlaces = [NSMutableSet set];
+    _attempts = [NSMutableSet set];
+    _indexedPage = nil;
+    return YES;
+}
+
+- (BOOL)configureInteraction:(NSArray<NSDictionary<NSString *,NSString *> *> *)inputs {
+    if (_inputs || _previewRoute || _inspecting || _creationAttempted || !_indexedBundle ||
+        ![_indexedBundle isEqual:_lastVerified] || ![self allowed]) return NO;
+    // The only initial write capability is a separately approved duration
+    // for this verified Clock process. Every general input needs a fresh row.
+    NSDictionary *scope = InteractionScope(inputs,[_indexedBundle isEqual:clockBundle]);
+    if (!scope || scope[@"entries"] || scope[@"pickers"] || scope[@"targets"]) return NO;
+    _inputs = scope;
+    _consumed = [NSMutableSet set];
+    return YES;
+}
+
+- (NSDictionary *)navigationPage:(id)root {
+    if (_inputs) return InteractionPage(root,_inputs);
+    return _previewRoute ? PreviewPageWithSelections(root,_previewRoute,_lastVerified,_selectedPlaces ?: [NSSet set]) : IndexedPage(root);
+}
+
+- (BOOL)inspectingBundle:(NSString *)bundle {
+    // Keep observation available after uncertain input while dispatch stays locked.
+    return !NSThread.isMainThread && !_creationAttempted && _lastPID > 0 &&
+           (_previewRoute || [_indexedBundle isEqual:bundle]) && [_lastVerified isEqual:bundle];
+}
+
+- (NSDictionary<NSString *,id> *)readIndexed:(NSString *)bundle {
+    _indexedPage = nil;
+    @try {
+        if (![self inspectingBundle:bundle]) return @{@"error":@"blocked"};
+        _inspecting = YES;
+        id front = [self soleApp:bundle pid:_lastPID];
+        if (!front) return @{@"error":@"focus"};
+        id root = [self tree:front withTabSelection:YES];
+        if (!root) return @{@"error":@"unreadable"};
+        NSDictionary *page = [self navigationPage:root];
+        if (![self soleApp:bundle pid:_lastPID] || ![self allowed]) return @{@"error":@"focus"};
+        if (!page[@"error"]) _indexedPage = page;
+        return page;
+    } @catch (NSException *e) { return @{@"error":@"unreadable"}; }
+}
+
+- (NSString *)bindInteraction:(NSDictionary<NSString *,NSString *> *)grant row:(NSInteger)row bundle:(NSString *)bundle {
+    @try {
+        NSDictionary *expected = _indexedPage;
+        _indexedPage = nil;
+        if (!expected || !_inputs[@"task"] || _navigationStopped || _timerAttempted ||
+            ![self inspectingBundle:bundle] || ![self allowed]) return @"denied";
+        NSDictionary *fresh = [self readIndexed:bundle];
+        _indexedPage = nil; // Bindings invalidate even matching row IDs.
+        if (fresh[@"error"]) return @"denied";
+        if (![expected isEqual:fresh]) return @"stale";
+        NSDictionary *scope = BindInteraction(expected,fresh,row,_inputs,grant);
+        if (!scope) return @"denied";
+        _inputs = scope;
+        return @"bound";
+    } @catch (NSException *e) { return @"denied"; }
+}
+
+- (UIImage *)captureScreen {
+    __block UIImage *image = nil;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            @try {
+                if (self.cancelled || !UIApplication.sharedApplication.isProtectedDataAvailable) return;
+                Class<TestingSurface> screen = NSClassFromString(@"XCUIScreen");
+                id<TestingSurface> main = [screen mainScreen];
+                id<TestingSurface> capture = [main screenshot];
+                image = capture.image;
+            } @catch (NSException *e) {}
+        }
     });
+    return image;
+}
+
+// A location selection must agree with what the user actually sees. Do
+// this on device, even in text-only mode. No pixels or OCR text are saved.
+- (BOOL)checkLocationImage:(NSDictionary *)action page:(NSDictionary *)page {
+    UIImage *image = [self captureScreen];
+    if (!image.CGImage || image.imageOrientation != UIImageOrientationUp) return NO;
+    VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
+    request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+    request.usesLanguageCorrection = NO;
+    VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image.CGImage options:@{}];
+    if (![handler performRequests:@[request] error:nil]) return NO;
+    NSMutableArray *lines = [NSMutableArray array];
+    for (VNRecognizedTextObservation *box in request.results) {
+        VNRecognizedText *candidate = [box topCandidates:1].firstObject;
+        if (!candidate) continue;
+        [lines addObject:@{@"label":candidate.string,@"confidence":@(candidate.confidence),
+                           @"x":@(CGRectGetMidX(box.boundingBox)),@"y":@(CGRectGetMidY(box.boundingBox))}];
+    }
+    return VisibleLocationChoice(lines,page,action,_previewRoute[@"pickup"]);
+}
+
+// Re-observe after an ambiguous event, but never resume dispatch in this session.
+- (NSString *)lockUncertainDispatch {
+    _navigationStopped = YES;
+    _indexedPage = nil;
+    return @"uncertain";
+}
+
+// A wheel adjustment is one bounded tool call. Only a change before the
+// first motion is recoverable as stale. Later loss of evidence is uncertain.
+- (NSString *)navigateIndexed:(NSString *)bundle row:(NSInteger)row {
+    BOOL moved = NO;
+    @try {
+        NSArray *rows = _indexedPage[@"rows"];
+        if (row < 0 || row >= (NSInteger)rows.count || ![rows[row][@"navigation"] isEqual:@"adjust"])
+            return [self sendIndexed:bundle row:row];
+        NSDictionary *first = rows[row];
+        NSArray *wheel = @[@"adjust",first[@"key"] ?: @""];
+        if ([_consumed containsObject:wheel]) return @"blocked";
+        NSInteger desired = [first[@"desired"] integerValue];
+        NSInteger previous = [first[@"current"] integerValue];
+        for (int i=0;i<32;i++) {
+            NSString *result = [self sendIndexed:bundle row:row];
+            if (![result isEqual:@"sent"]) return moved ? [self lockUncertainDispatch] : result;
+            moved = YES;
+            [_consumed addObject:wheel];
+            [NSThread sleepForTimeInterval:0.43];
+            NSDictionary *fresh = [self readIndexed:bundle];
+            NSArray *updated = fresh[@"rows"];
+            if (row >= (NSInteger)updated.count) return [self lockUncertainDispatch];
+            NSDictionary *next = updated[row];
+            for (NSString *key in @[@"role",@"type",@"component",@"key",@"nativeID",@"desired",@"x",@"y",@"w",@"h"])
+                if (![next[key] isEqual:first[key]]) return [self lockUncertainDispatch];
+            if (!next[@"current"]) return [self lockUncertainDispatch];
+            NSInteger current = [next[@"current"] integerValue];
+            if (current == desired) { _indexedPage = nil; return @"verified"; }
+            if (![next[@"navigation"] isEqual:@"adjust"] || labs(current-desired) >= labs(previous-desired))
+                return [self lockUncertainDispatch];
+            previous = current;
+        }
+        return [self lockUncertainDispatch];
+    } @catch (NSException *e) { return moved ? [self lockUncertainDispatch] : @"blocked"; }
+}
+
+- (NSString *)sendIndexed:(NSString *)bundle row:(NSInteger)row {
+    BOOL attempted = NO;
+    @try {
+        NSDictionary *expected = _indexedPage;
+        _indexedPage = nil; // Consume even on refusal. Never repeat an event on an unchanged page.
+        NSArray *rows = expected[@"rows"];
+        if (_navigationStopped || ![self inspectingBundle:bundle] || ![self allowed]) return @"blocked";
+        if (row < 0 || row >= (NSInteger)rows.count || !rows[row][@"navigation"]) return @"denied";
+        NSDictionary *action = rows[row];
+        if (!_attempts) _attempts = [NSMutableSet set];
+        NSArray *attempt = nil;
+        NSString *text = nil;
+        BOOL scroll = [action[@"role"] isEqual:@"scroll"];
+        CGPoint start = CGPointZero;
+        CGFloat endY = 0, endX = 0;
+        NSString *op = action[@"navigation"];
+        BOOL adjust = [op isEqual:@"adjust"], startTimer = [op isEqual:@"startTimer"];
+        BOOL named = [action[@"binding"] isEqual:@"target"] || [action[@"binding"] isEqual:@"result"];
+        NSArray *bound = @[action[@"binding"] ?: @"",action[@"key"] ?: @""];
+        NSArray *clear = @[@"clear",action[@"key"] ?: @""];
+        if (_timerAttempted || [_consumed containsObject:bound] ||
+            ([op isEqual:@"clearField"] && [_consumed containsObject:clear])) return @"blocked";
+        CGRect target = CGRectZero;
+        if (scroll) {
+            NSArray *cell = action[@"cell"];
+            if (cell.count != 4) return @"denied";
+            target = CGRectMake([cell[0] doubleValue],[cell[1] doubleValue],[cell[2] doubleValue],[cell[3] doubleValue]);
+            start = CGPointMake([action[@"startX"] doubleValue],[action[@"startY"] doubleValue]);
+            endY = [action[@"endY"] doubleValue];
+            endX = action[@"endX"] ? [action[@"endX"] doubleValue] : start.x;
+            BOOL down = [op isEqual:@"scrollDown"];
+            if ([op isEqual:@"swipeLeft"] || [op isEqual:@"swipeRight"]) {
+                if (!_inputs || !CGRectContainsPoint(target,start) || !CGRectContainsPoint(target,CGPointMake(endX,endY)) ||
+                    endY != start.y || MIN(start.x,endX) < 40 || MAX(start.x,endX) > [expected[@"width"] doubleValue]-40 ||
+                    ([op isEqual:@"swipeLeft"] ? start.x-endX : endX-start.x) < 80) return @"denied";
+            } else if ((!down && ![action[@"navigation"] isEqual:@"scrollUp"]) ||
+                !CGRectContainsPoint(target,start) || !isfinite(endY) || endY < 50 ||
+                endY > [expected[@"height"] doubleValue] - 50 ||
+                (down ? start.y - endY : endY - start.y) < 80) return @"denied";
+        } else {
+            target = CGRectMake([action[@"x"] doubleValue],[action[@"y"] doubleValue],
+                                [action[@"w"] doubleValue],[action[@"h"] doubleValue]);
+        }
+        if (adjust) {
+            NSInteger delta = [action[@"desired"] integerValue] - [action[@"current"] integerValue];
+            CGFloat offset = MIN(40, target.size.height * .19) * (delta > 0 ? 1 : -1);
+            endX = CGRectGetMidX(target);
+            // Tap an adjacent row for small differences. For larger
+            // differences drag by a few rows and observe the actual result.
+            start = CGPointMake(endX,CGRectGetMidY(target)+offset);
+            if (labs(delta) >= 3) {
+                start.y = CGRectGetMidY(target)+offset*1.6;
+                endY = CGRectGetMidY(target)-offset*1.6;
+            }
+            if (!CGRectContainsPoint(target,start) || (endY && !CGRectContainsPoint(target,CGPointMake(endX,endY))))
+                return @"denied";
+        }
+        BOOL location = [action[@"locationOnly"] boolValue];
+        if (location && (![_lastVerified isEqual:@"com.waymo.client"] || _selectedPlaces.count != 2)) return @"blocked";
+        double observed = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            if (pass) [NSThread sleepForTimeInterval:0.2];
+            id front = [self soleApp:bundle pid:_lastPID];
+            if (!front) return @"blocked";
+            if (location && (![self checkLocationImage:action page:expected] ||
+                ![self soleApp:bundle pid:_lastPID])) return @"denied";
+            observed = clockNow();
+            id root = [self tree:front withTabSelection:YES];
+            if (!root) return @"blocked";
+            NSDictionary *page = [self navigationPage:root];
+            if (page[@"error"]) return @"blocked";
+            if (![expected isEqual:page]) return @"stale";
+            attempt = _inputs ? CheckedInteraction(expected,page,row,_inputs,_attempts,&text)
+                              : CheckedNavigation(expected,page,row,_previewRoute,_attempts,&text);
+            if (!attempt) return @"denied";
+            CGPoint center = CGPointMake(CGRectGetMidX(target),CGRectGetMidY(target));
+            NSString *issue = scroll ? [self verifyHit:start frame:target button:nil front:front]
+                                     : (_previewRoute || action[@"type"]) ? [self verifyHit:adjust ? start : center frame:target button:nil front:front preview:action]
+                                     : [self verifyButtonTarget:target title:action[@"text"] front:front];
+            if (issue) return [@[@"target changed",@"wheel changed",@"field changed",@"hit test identity",@"hit test bounds"] containsObject:issue]
+                              ? @"stale" : @"blocked";
+        }
+        [_attempts addObject:attempt];
+        _navigationStopped = YES;
+        if (startTimer) _timerAttempted = YES;
+        if (_inputs && (named || text)) [_consumed addObject:bound];
+        if ([op isEqual:@"clearField"]) [_consumed addObject:clear];
+        attempted = YES;
+        NSString *status = text ? [self enterLiteral:text observed:observed success:@"sent"]
+                                  : (scroll || adjust) ? [self dispatchFrom:start to:CGPointMake(endX,endY) observed:observed]
+                                  : [self dispatchCheckedOption:target observed:observed];
+        if ([status isEqual:@"sent"]) {
+            _navigationStopped = NO;
+            // Remember successful exact suggestion taps in either order.
+            // Editing a value invalidates its selection. A location-only
+            // tap consumes this capability for the rest of the session.
+            NSString *kind = action[@"navigation"], *binding = action[@"binding"];
+            if (location) _selectedPlaces = nil;
+            else if ([kind isEqual:@"tap"] && binding) [_selectedPlaces addObject:binding];
+            else if ([kind isEqual:@"type"]) [_selectedPlaces removeObject:binding];
+            else if ([kind isEqual:@"back"] || [kind isEqual:@"tap"]) [_selectedPlaces removeAllObjects];
+        }
+        // These two conditions are returned only before event synthesis.
+        if ([status isEqual:@"focus"] || [status isEqual:@"unavailable"]) return @"blocked";
+        return [status isEqual:@"sent"] ? status : [self lockUncertainDispatch];
+    } @catch (NSException *e) { return attempted ? [self lockUncertainDispatch] : @"blocked"; }
 }
 
 - (NSString *)selectTab:(NSString *)bundle title:(NSString *)title {
@@ -558,7 +829,7 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
         if (![bundle isEqual:clockBundle] || ![_lastVerified isEqual:bundle] || !_lastPID ||
             !title.length || title.length > 80 || NSThread.isMainThread) return @"blocked";
         CGRect prior = CGRectZero;
-        id<TestingSurface> semanticButton = nil;
+        BOOL neededHit = NO;
         double observed = 0;
         for (int i=0; i<2; i++) {
             if (i) [NSThread sleepForTimeInterval:0.2];
@@ -570,26 +841,46 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
             CGRect target = CGRectZero;
             NSDictionary *page = clockPage(root,NULL,title,&target);
             if (page[@"error"]) return page[@"error"];
-            id<TestingSurface> currentButton = nil;
-            if ([page[@"verifyHit"] boolValue]) {
-                NSString *issue = [self verifyClockTarget:target title:title front:front];
-                if ([issue isEqual:@"hit test unavailable"]) {
-                    currentButton = [self clockButton:title frame:target];
-                    if (!currentButton) return @"no hittable Clock tab";
-                } else if (issue) return issue;
+            BOOL hit = [page[@"verifyHit"] boolValue];
+            if (i && hit != neededHit) return @"changed";
+            neededHit = hit;
+            if (hit) {
+                NSString *issue = [self verifyButtonTarget:target title:title front:front];
+                if (issue) return issue;
             }
-            if (i && (semanticButton != nil) != (currentButton != nil)) return @"changed";
-            semanticButton = currentButton;
             if (i && !CGRectEqualToRect(target,prior)) return @"changed";
             prior = target;
         }
-        if (semanticButton) {
-            if (![self soleApp:clockBundle pid:_lastPID] || ![self allowed] || clockNow()-observed > 1.5) return @"focus";
-            [semanticButton tap];
-            return @"sent";
-        }
         return [self dispatchCheckedOption:prior observed:observed];
     } @catch (NSException *e) { return @"unsupported"; }
+}
+
+// Called only for a user-approved turn. Capture between two matching
+// foreground reads. Keep the native frame in memory, never in diagnostics.
+- (NSData *)fullScreen:(NSString *)bundle {
+    @autoreleasepool {
+        @try {
+            if (!_readOnly || ![self inspectingBundle:bundle] || !_indexedPage) return nil;
+            NSDictionary *previous = nil;
+            UIImage *image = nil;
+            for (int pass=0; pass<2; pass++) {
+                id front = [self soleApp:bundle pid:_lastPID];
+                if (!front) return nil;
+                id root = [self tree:front withTabSelection:YES];
+                if (!root) return nil;
+                NSDictionary *page = [self navigationPage:root];
+                if (page[@"error"] || ![page isEqual:_indexedPage] ||
+                    (previous && ![page isEqual:previous])) return nil;
+                if (![self soleApp:bundle pid:_lastPID]) return nil;
+                if (pass) break;
+                previous = page;
+                image = [self captureScreen];
+                if (!image.CGImage) return nil;
+            }
+            NSData *data = UIImagePNGRepresentation(image);
+            return data.length <= 12000000 && [self allowed] ? data : nil;
+        } @catch (NSException *e) { return nil; }
+    }
 }
 
 // Only the navigation strip is relevant in Clock. Never include an alarm list.
@@ -668,18 +959,7 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
             NSString *check = RidePreviewFact(root,bundle,pickup,dropoff);
             if (![check hasPrefix:@"preview."] && ![check hasPrefix:@"bound:"]) return check;
             if (![self soleApp:bundle pid:_lastPID]) return @"focus";
-            __block UIImage *image;
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                @autoreleasepool {
-                    @try {
-                        if (self.cancelled || !UIApplication.sharedApplication.isProtectedDataAvailable) return;
-                        Class<TestingSurface> screen = NSClassFromString(@"XCUIScreen");
-                        id<TestingSurface> main = [screen mainScreen];
-                        id<TestingSurface> capture = [main screenshot];
-                        image = capture.image;
-                    } @catch (NSException *e) {}
-                }
-            });
+            UIImage *image = [self captureScreen];
             if (![self soleApp:bundle pid:_lastPID]) return @"focus";
             if (!image.CGImage) return @"noImage";
             VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
@@ -688,16 +968,16 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
             request.regionOfInterest = CGRectMake(0,0,1,1);
             VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image.CGImage options:@{}];
             if (![handler performRequests:@[request] error:nil]) return @"visionUnavailable";
-            BOOL first = NO, second = NO, cost = NO, searchField = NO, airport = NO, conflict = NO;
+            BOOL first = NO, second = NO, cost = NO, searchField = NO, airport = NO;
             NSMutableArray *lines = [NSMutableArray array];
             for (VNRecognizedTextObservation *box in request.results) {
                 VNRecognizedText *candidate = [box topCandidates:1].firstObject;
-                if ([candidate.string.lowercaseString rangeOfString:@"(request|[$]|book ride|confirm ride|reserve ride|pay now)" options:NSRegularExpressionSearch].location != NSNotFound) conflict = YES;
                 if (candidate.confidence < 0.7 || CGRectGetMidY(box.boundingBox)>0.94 || CGRectGetMidY(box.boundingBox)<0.025) continue;
                 NSString *line = candidate.string.lowercaseString;
                 if ([line rangeOfString:@"password|sign in|log in|passcode|verification code" options:NSRegularExpressionSearch].location != NSNotFound) return @"prompt";
                 if (candidate.confidence >= 0.85) {
-                    [lines addObject:@{@"label":line,@"x":@(CGRectGetMidX(box.boundingBox)),@"y":@(CGRectGetMidY(box.boundingBox))}];
+                    [lines addObject:@{@"label":line,@"x":@(CGRectGetMidX(box.boundingBox)),
+                                       @"y":@(CGRectGetMidY(box.boundingBox)),@"w":@(box.boundingBox.size.width)}];
                 }
                 first |= pickup.length && [line containsString:pickup.lowercaseString];
                 second |= dropoff.length && [line containsString:dropoff.lowercaseString];
@@ -706,18 +986,7 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
                 cost |= [line rangeOfString:@"[$][0-9]{1,4}[.][0-9]{2}" options:NSRegularExpressionSearch].location != NSNotFound;
             }
             if (![self soleApp:bundle pid:_lastPID]) return @"focus";
-            NSString *alignment = @"none";
-            if ([bundle isEqual:@"com.zimride.instant"]) _skipFrame = InspectSkipFrame(root,lines,&alignment);
             NSString *status = [NSString stringWithFormat:@"vision.%d.%d.%d.%d.%d",first,second,airport,cost,searchField];
-            if ([bundle isEqual:@"com.waymo.client"]) {
-                _homeFrame = CGRectZero;
-                NSString *home = conflict ? @"conflict" : VisualDestinationSearch(root,lines,&_homeFrame);
-                status = [status stringByAppendingFormat:@".%@",home];
-                _pickupFrame = CGRectZero;
-                NSString *picker = conflict ? @"conflict" : VisibleWaymoPickup(root,lines,&_pickupFrame);
-                status = [status stringByAppendingFormat:@".%@.%@",picker,WaymoStopLayout(root,[dropoff.lowercaseString isEqual:@"san francisco city hall"])];
-            }
-            if ([bundle isEqual:@"com.zimride.instant"] && !CGRectIsEmpty(_skipFrame)) status = [status stringByAppendingString:@".skipOK"];
             if ([bundle isEqual:@"com.zimride.instant"]) {
                 NSString *header = LyftHeaderWithPlaces(lines,pickup,dropoff,self.pickupLabels ?: @[]);
                 if ([header isEqual:@"unmatched"] && cost && second && pickup.length && dropoff.length) {
@@ -744,222 +1013,55 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
                 status = [status stringByAppendingFormat:@".%@",header];
             }
             NSString *price = [bundle isEqual:@"com.zimride.instant"] ? VisualStandardFare(lines) : nil;
+            if (!price && cost && [bundle isEqual:@"com.zimride.instant"] && [self allowed]) {
+                // Re-read noisy badge lettering, keeping every price and
+                // numeric percentage from the uncorrected pass.
+                VNRecognizeTextRequest *retry = [VNRecognizeTextRequest new];
+                retry.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+                retry.usesLanguageCorrection = YES;
+                if ([handler performRequests:@[retry] error:nil]) {
+                    NSMutableArray *badges = [NSMutableArray array];
+                    for (VNRecognizedTextObservation *box in retry.results) {
+                        VNRecognizedText *word = [box topCandidates:1].firstObject;
+                        if (word.confidence < .85 || ![word.string containsString:@"%"]) continue;
+                        [badges addObject:@{@"label":word.string.lowercaseString,@"x":@(CGRectGetMidX(box.boundingBox)),@"y":@(CGRectGetMidY(box.boundingBox))}];
+                    }
+                    price = FareWithCorrectedBadge(lines,badges);
+                }
+                if (![self soleApp:bundle pid:_lastPID] || ![self allowed]) return @"focus";
+            }
             return price ? [status stringByAppendingFormat:@"|%@",price] : status;
         } @catch (NSException *exception) { return @"visionUnavailable"; }
     }
 }
 
-- (NSString *)centerMenuCheck {
-    if (![_lastVerified isEqual:@"com.zimride.instant"]) return @"blocked";
-    _skipFrame = CGRectZero;
-    _airportRead = clockNow();
-    NSString *status = [self visualCheck:_lastVerified pickup:@"Ferry Building" dropoff:@"Rental Car Center"];
-    if (![status hasPrefix:@"vision."] || CGRectIsEmpty(_skipFrame)) return @"noSkip";
-    _airportAction = @"center";
-    _airportFrame = _skipFrame;
-    return @"center";
-}
-
-- (NSString *)airportDetailCheck {
-    @try {
-        if (![_lastVerified isEqual:@"com.zimride.instant"]) return @"blocked";
-        id app = [self soleApp:_lastVerified pid:_lastPID];
-        if (!app) return @"focus";
-        id root = [self tree:app];
-        if (!root) return @"unreadable";
-        _airportRead = clockNow();
-        _airportAction = AirportDetail(root,&_airportFrame);
-        return _airportAction;
-    } @catch (NSException *e) { return @"unsupported"; }
-}
-
-// One reversible affordance, with no caller-supplied coordinates or label.
-// A new snapshot must independently identify the same unique control.
-- (NSString *)advanceAirportMenu {
-    @try {
-        if (![@[@"eligible",@"general",@"view",@"example",@"center"] containsObject:_airportAction] || _menuAttempted || !_readOnly || ![_lastVerified isEqual:@"com.zimride.instant"] ||
-            CGRectIsEmpty(_airportFrame) || clockNow()-_airportRead > 5) return @"stale";
-        _menuAttempted = YES;
-        id app = [self soleApp:_lastVerified pid:_lastPID];
-        if (!app) return @"focus";
-        id root = [self tree:app];
-        if (!root) return @"unreadable";
-        CGRect current;
-        if ([_airportAction isEqual:@"center"]) {
-            _skipFrame = CGRectZero;
-            NSString *state = [self visualCheck:_lastVerified pickup:@"Ferry Building" dropoff:@"Rental Car Center"];
-            if (![state hasPrefix:@"vision."] || !CGRectEqualToRect(_skipFrame,_airportFrame)) return @"changed";
-            current = _skipFrame;
-        } else if (![AirportDetail(root,&current) isEqual:_airportAction] || !CGRectEqualToRect(current,_airportFrame))
-            return @"changed";
-        return [self dispatchCheckedOption:current observed:_airportRead];
-    } @catch (NSException *e) { return @"unsupported"; }
-}
-
-- (NSString *)advancePublicEditor:(BOOL)city {
-    @try {
-        if (!_readOnly || ![_lastVerified isEqual:@"com.waymo.client"] || ![self allowed]) return @"blocked";
-        if (!_editorActions) _editorActions = [NSMutableSet set];
-        double start = clockNow();
-        CGRect target = CGRectZero;
-        NSString *action = nil;
-        for (int i=0; i<2; ++i) {
-            id app = [self soleApp:_lastVerified pid:_lastPID];
-            if (!app) return @"focus";
-            id root = [self tree:app];
-            if (!root) return @"unreadable";
-            CGRect frame;
-            NSString *fields = PublicRouteFields(root,NULL);
-            NSString *step;
-            if ([fields hasPrefix:@"plain/"] && [fields containsString:@"to.destination.inactive.enabled"]) step = PublicDestinationFocus(root,city,&frame);
-            else if ([fields containsString:@"from.origin.focused.enabled"]) step = PublicResultForStop(root,YES,city,&frame);
-            else if ([fields containsString:@"to.destination.focused.enabled"]) step = PublicResultForStop(root,NO,city,&frame);
-            else step = PublicEditorAction(root,&frame);
-            if (![@[@"focusDestination",@"focusPickup",@"clearDefault",@"enterPickup",@"enterDropoff",@"pickedOrigin",@"pickedDestination"] containsObject:step]) return step;
-            if (i && (![step isEqual:action] || !CGRectEqualToRect(frame,target))) return @"changed";
-            action = step;
-            target = frame;
-            if (!i) [NSThread sleepForTimeInterval:0.24];
-        }
-        if ([_editorActions containsObject:action]) return @"alreadyTried";
-        [_editorActions addObject:action];
-        if ([action isEqual:@"focusDestination"] || [action isEqual:@"focusPickup"] || [action isEqual:@"clearDefault"] || [action hasPrefix:@"picked"]) {
-            NSString *result = [self dispatchCheckedOption:target observed:start];
-            if ([action isEqual:@"pickedDestination"] && [result isEqual:@"sent"]) _selectedPublicPair = YES;
-            return [result isEqual:@"sent"] ? action : result;
-        }
-        // No arbitrary input, submission, special keys or clipboard use.
-        NSString *text = [action isEqual:@"enterPickup"] ? @"Ferry Building San Francisco" : city ? @"San Francisco City Hall" : @"SFO Rental Car Center";
-        return [self enterLiteral:text observed:start success:action];
-    } @catch (NSException *e) { return @"unsupported"; }
-}
-
-// One event at most, including errors. Require a destination we just
-// selected, two aligned OCR reads, and a fresh accessibility check.
-- (NSString *)checkWaymoLocation {
-    @try {
-        if (!_readOnly || ![_lastVerified isEqual:@"com.waymo.client"] || ![self allowed] ||
-            !_selectedPublicPair || _pickupAttempted) return @"blocked";
-        _pickupAttempted = YES;
-        CGRect prior = CGRectZero;
-        double deadline = clockNow() + 5;
-        for (int i=0; i<6 && [self allowed] && clockNow()<deadline; i++) {
-            if (i) [NSThread sleepForTimeInterval:0.32];
-            double start = clockNow();
-            _pickupFrame = CGRectZero;
-            NSString *state = [self visualCheck:_lastVerified pickup:@"Ferry Building" dropoff:@""];
-            if (![state hasPrefix:@"vision."]) return state;
-            if (CGRectIsEmpty(_pickupFrame)) {
-                if ([state containsString:@".noHeading."] || [state containsString:@".noLabel."] ||
-                    [state containsString:@".noLandmark."] || [state containsString:@".notPicker."] ||
-                    [state containsString:@".conflict.conflict."]) {
-                    // A transition may still show the previous sheet. Discard
-                    // all evidence. Only two subsequent clean reads can act.
-                    prior = CGRectZero;
-                    continue;
-                }
-                return state;
-            }
-            id app = [self soleApp:_lastVerified pid:_lastPID];
-            if (!app) return @"focus";
-            id root = [self tree:app];
-            if (!root) return @"unreadable";
-            CGRect frame;
-            NSString *choice = WaymoLocationChoice(root,&frame);
-            if (![@[@"requestUnderCovered",@"requestSame",@"locationPickup"] containsObject:choice]) return choice;
-            BOOL found = NO;
-            for (NSDictionary *row in VisibleRows(root)[@"rows"]) {
-                if (![row[@"role"] isEqual:@"button"] || ![row[@"enabled"] boolValue] ||
-                    ![[row[@"text"] lowercaseString] isEqual:@"confirm pickup"]) continue;
-                CGRect candidate = CGRectMake([row[@"x"] doubleValue],[row[@"y"] doubleValue],[row[@"w"] doubleValue],[row[@"h"] doubleValue]);
-                found = CGRectEqualToRect(_pickupFrame,candidate);
-            }
-            if (!found || clockNow()-start > 1.4) { prior = CGRectZero; continue; }
-            if (![self allowed]) return @"expired";
-            if (!CGRectIsEmpty(prior) && CGRectEqualToRect(prior,_pickupFrame))
-                return [self dispatchCheckedOption:prior observed:start];
-            prior = _pickupFrame;
-        }
-        return @"unstablePickup";
-    } @catch (NSException *e) { return @"unsupported"; }
-}
-
-- (NSString *)leaveOtherPreview:(BOOL)city {
-    @try {
-        if (!_readOnly || _backAttempted || _destinationAttempted || _pickupAttempted ||
-            ![_lastVerified isEqual:@"com.waymo.client"] || ![self allowed]) return @"blocked";
-        _backAttempted = YES;
-        CGRect prior = CGRectZero;
-        double start = clockNow();
-        for (int i=0; i<2; i++) {
-            id app = [self soleApp:_lastVerified pid:_lastPID];
-            if (!app) return @"focus";
-            id root = [self tree:app];
-            if (!root) return @"unreadable";
-            CGRect frame;
-            NSString *state = WaymoPreviewBack(root,city,&frame);
-            if (![state isEqual:@"back"]) return state;
-            if (i && !CGRectEqualToRect(prior,frame)) return @"changed";
-            prior = frame;
-            if (!i) [NSThread sleepForTimeInterval:0.35];
-        }
-        return [self dispatchCheckedOption:prior observed:start];
-    } @catch (NSException *e) { return @"unsupported"; }
-}
-
-- (NSString *)openDestinationSearch {
-    @try {
-        if (_destinationAttempted || !_readOnly || ![_lastVerified isEqual:@"com.waymo.client"]) return @"blocked";
-        _destinationAttempted = YES;
-        CGRect prior = CGRectZero;
-        double start = clockNow();
-        for (int i=0; i<2; ++i) {
-            id app = [self soleApp:_lastVerified pid:_lastPID];
-            if (!app) return @"focus";
-            id root = [self tree:app];
-            if (!root) return @"unreadable";
-            CGRect frame;
-            NSString *check = DestinationSearch(root,&frame);
-            if (!i && [check isEqual:@"unknown"]) {
-                // No event has been sent. Wait for two stable observations
-                // instead of spending the only search attempt on a loading frame.
-                for (int read=0; read<5 && [self allowed]; ++read) {
-                    _homeFrame = CGRectZero;
-                    NSString *status = [self visualCheck:_lastVerified pickup:@"" dropoff:@""];
-                    if (![status hasPrefix:@"vision."]) return status;
-                    if (CGRectIsEmpty(_homeFrame)) {
-                        if (![status containsString:@".noGreeting."] && ![status containsString:@".noHomeContext."]) return status;
-                        if (read == 4) return status;
-                        prior = CGRectZero;
-                    } else {
-                        if (!CGRectIsEmpty(prior) && fabs(CGRectGetMidX(prior)-CGRectGetMidX(_homeFrame)) <= 2 &&
-                            fabs(CGRectGetMidY(prior)-CGRectGetMidY(_homeFrame)) <= 2)
-                            return [self dispatchCheckedOption:_homeFrame observed:start];
-                        prior = _homeFrame;
-                        start = clockNow();
-                    }
-                    [NSThread sleepForTimeInterval:0.30];
-                }
-                return @"changed";
-            }
-            if (![check isEqual:@"destination"]) return check;
-            if (i && !CGRectEqualToRect(prior,frame)) return @"changed";
-            prior = frame;
-            if (!i) [NSThread sleepForTimeInterval:0.27];
-        }
-        return [self dispatchCheckedOption:prior observed:start];
-    } @catch (NSException *e) { return @"unsupported"; }
-}
-
 - (NSString *)dispatchCheckedOption:(CGRect)current observed:(double)observed {
+    CGPoint point = CGPointMake(CGRectGetMidX(current),CGRectGetMidY(current));
+    return [self dispatchFrom:point to:CGPointZero observed:observed];
+}
+
+- (NSString *)dispatchFrom:(CGPoint)point to:(CGPoint)end observed:(double)observed {
+    CGFloat endY = end.y;
     @try {
-        CGPoint point = CGPointMake(CGRectGetMidX(current),CGRectGetMidY(current));
         id<TestingSurface> path = [[NSClassFromString(@"XCPointerEventPath") alloc] initForTouchAtPoint:point offset:0];
         id<TestingSurface> event = [[NSClassFromString(@"XCSynthesizedEventRecord") alloc] initWithName:@"Activate verified control" interfaceOrientation:1];
         if (!path || !event) return @"unavailable";
-        [path liftUpAtOffset:0.07];
+        if (endY > 0) {
+            // Build a single continuous drag before dispatch. Start
+            // promptly and decelerate before lifting to limit momentum.
+            if (![(id)path respondsToSelector:@selector(moveToPoint:atOffset:)]) return @"unavailable";
+            for (int i = 1; i <= 12; i++) {
+                double t = i / 12.0;
+                CGFloat y = point.y + (endY-point.y)*t*(2-t);
+                CGFloat x = point.x + (end.x-point.x)*t*(2-t);
+                [path moveToPoint:CGPointMake(x,y) atOffset:0.44*t];
+            }
+            [path liftUpAtOffset:0.52];
+        } else {
+            [path liftUpAtOffset:0.07];
+        }
         [event addPointerEventPath:path];
-        double maxAge = [_lastVerified isEqual:clockBundle] ? 1.5 : 5;
+        double maxAge = endY > 0 || [_lastVerified isEqual:clockBundle] ? 1.5 : 5;
         if (![self soleApp:_lastVerified pid:_lastPID] || ![self allowed] || clockNow()-observed > maxAge) return @"focus";
         dispatch_semaphore_t signal = dispatch_semaphore_create(0);
         __block BOOL accepted = NO;
@@ -984,6 +1086,10 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
         if (!waitFor(signal) || !success) return NO;
         _lastPID = 0;
         _lastVerified = nil;
+        _previewRoute = nil;
+        _selectedPlaces = nil;
+        _attempts = nil;
+        _indexedPage = nil;
         return YES;
     } @catch (NSException *e) { return NO; }
 }
@@ -999,9 +1105,8 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
         NSString *fact = [bundle isEqual:calculator] ? InspectCalculator(root) : LiveScreenFact(root,bundle,name,query);
         if (![bundle isEqual:@"com.apple.Maps"] && name.length && query.length) {
             fact = RidePreviewFact(root,bundle,name,query);
-            if ([bundle isEqual:@"com.waymo.client"] && [name.lowercaseString isEqual:@"ferry building"] &&
-                ([query.lowercaseString containsString:@"rental car center"] || [query.lowercaseString isEqual:@"san francisco city hall"]) && [fact hasPrefix:@"preview."]) {
-                fact = WaymoItinerary(root,[query.lowercaseString isEqual:@"san francisco city hall"]) ?: fact;
+            if ([bundle isEqual:@"com.waymo.client"] && [fact hasPrefix:@"preview."]) {
+                fact = SingleFareItinerary(root,name,query) ?: fact;
             }
         }
         if (![self soleApp:bundle pid:pid] || ![self allowed]) return @"focus";
@@ -1132,6 +1237,7 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
 - (BOOL)finish {
     if (_closed) return _cleanupConfirmed;
     _closed = YES;
+    _indexedPage = nil;
     self.cancelled = YES;
     BOOL enabled = _authorized;
     _authorized = NO;

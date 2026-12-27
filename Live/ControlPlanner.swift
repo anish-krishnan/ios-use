@@ -64,3 +64,26 @@ extension ControlPlanner.State {
         return Self(goal:goal,app:app,previousOutcome:previousOutcome,observations:observations,controls:safe)
     }
 }
+
+// Apple Intelligence supplies the same bounded step as the other engines.
+// The native driver remains the sole authority for available operations.
+struct AppleNavigation:ChatInference {
+    @Generable
+    struct Reply {
+        @Guide(.anyOf(["navigate","finish","wait","ask","stop"]))
+        var action:String
+        var rows:[Int]
+        var question:String
+        var fare:String?
+    }
+
+    func reply(_ form:OutputForm,instructions:String,input:String) async throws -> Data {
+        guard form == .step, SystemLanguageModel.default.isAvailable else { throw IntentGate.unsupported }
+        let session = LanguageModelSession(model:.default,instructions:instructions)
+        let answer = try await session.respond(to:input,generating:Reply.self,
+            options:GenerationOptions(samplingMode:.greedy,maximumResponseTokens:140)).content
+        var data:[String:Any] = ["action":answer.action,"rows":answer.rows,"question":answer.question]
+        if let amount = answer.fare, !amount.isEmpty { data["fare"] = amount }
+        return try JSONSerialization.data(withJSONObject:data)
+    }
+}

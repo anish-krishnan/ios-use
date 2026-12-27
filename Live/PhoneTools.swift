@@ -70,8 +70,7 @@ enum PhoneTool: Equatable, Sendable {
         }
         if let query = extract(#"(?:(?:search|check) (?:the )?(?:web|internet|online)(?: for)?|web search(?: for)?|look up online|look up on the web) *:? +(.+?)"#) ??
             extract(#"look up (.+?) (?:online|on the web)"#) {
-            guard (2...300).contains(query.count) else { throw LiveIssue("Use a shorter search phrase.") }
-            return .web(query)
+            return .web(try IntentGate.webSubject(query))
         }
         if let timer = try TimerRequest.parse(text) { return .timer(timer) }
         if let title = extract(#"(?:open|launch|bring up|switch to|start) +(.{1,100}?)"#),

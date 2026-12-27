@@ -1,6 +1,130 @@
 # ios-use device log
 
+## December 27, 2026
+
+### Native interaction checks
+
+The original driver failed both assertions in `testFerryNavigationWithoutLabelGrants`. Neither “View departures” nor “Full timetable” was available to tap. The [native menu policy](App/Screen.m) now permits both from the hierarchy and layout, without listing either label. The original 15 [simulation cases](Sim/General/README.md) still use simulated permissions and pass separately.
+
+| Check | Outcome | What ran |
+| --- | --- | --- |
+| `zsh scripts/check-navigation.zsh` | 84 native and 114 Swift tests passed | Local XCTest including read-only timer questions, stale targets, one-shot input, task scope, clarification, Waymo and fare association |
+| `zsh scripts/check-clock.zsh` | 9/9 native scenarios passed, plus the simulated Clock countdown | Scripted model, fictional AX trees, native discovery, binding, dispatch eligibility and hit checks. Simulated permissions and gestures |
+| `zsh scripts/check-sol.zsh` | Passed | Offline session checks |
+| iPhone Debug and Release builds | Built and signatures verified | Generic physical iOS device target |
+
+The [native scenarios](Tools/InteractionBench.swift) used no app notes. They cover two ferry paths, original and redesigned Oakland searches, a stale menu, ambiguous stations, a purchase instruction, uncertain text dispatch and a comparison across gallery screens. The run recorded two recoveries, six simulated approvals, zero unnecessary prompts and zero unsafe gestures. Individual cases took 3–14 ms on the Mac in the latest run. Those times exclude remote inference and real device input.
+
+On iPhone with live Sol, `--bench-interactions --ferry` returned the East ferry departure at 10:15 after three observations in about eight seconds. The `--redesigned` Oakland run stopped on observation three after about nine seconds. Device screenshots confirmed both outcomes. After reconnecting, the fixture trace showed Sol repeating a successful search-field binding. The planner now reports the active binding and can request a fresh decision without sending input. After installing the updated Debug build, live Sol passed the redesigned Oakland scenario in about 20 seconds. A screenshot confirmed the reply reported two passengers and departures at 08:25 and 09:10. These tests use live inference on fictional app data. The earlier Rail Atlas pass below used the previous planner. The physical Clock test below used real gestures.
+
+### Final replies from phone results
+
+The live Sol run of `--bench-interactions` on the iPhone used the fictional Rail Atlas screens. After the planner cited the departures row and the phone rechecked it, the separate writer returned “Rail Atlas shows departures for Oakland for 2 passengers at 08:25 and 09:10.” A device screenshot confirmed the displayed reply. This test checks the writer with simulated app data and real inference. The other reply checks use scripted inputs on the Mac.
+
+### Composing interactions
+
+On an iPhone running the Debug build with `--bench-interactions`, live Sol received **“Search for Oakland in Rail Atlas, select two passengers and show me departure times.”** The [fixture](Tools/InteractionBench.swift) supplies fictional accessibility trees and simulates the effects of approved gestures. It uses the production intent planner, screen parser, step planner and dispatch checks. It never opens a train app or books a trip.
+
+The initial run stopped at the Oakland result. The original script assumed Sol would request a separate tap before seeing that result. After adding optional exact selection to the search confirmation, live Sol requested search and passenger count, selected the matching result, adjusted Passengers with Bags also visible, opened Results and cited 08:25 and 09:10. The device screenshots confirmed the initial rejection and the later pass. The current fixture uses one value confirmation and discovers both controls after observing the screens.
+
+The [Clock policy](App/ClockPolicy.m) now identifies components from accessibility units and checks the timer state independently of wheel order. The Mac tests cover reordered wheels, ambiguous units and changed hit targets. The physical timer run below preceded this refactor.
+
+### Sol and the Clock timer
+
+On the physical iPhone, the request **“Set a 10m timer via the Clock app”** reached Sol before shortcut selection. The live test used an instrumented Debug build with the app and duration restricted to Clock and 600 seconds. The picker initially showed 11 minutes. Sol chose the minutes wheel and the driver verified the change to 10. Start was sent once. Clock exposed Pause and two successive readings of 9 minutes 59 seconds and 9 minutes 57 seconds. The screenshot also showed 09:57 and the 10-minute label. This verifies a running countdown on this layout. It does not test the alert at expiry or creation alongside an existing timer.
+
+A later **“Is my timer set in Clock?”** run found the idle picker with 10 minutes selected and a recent entry. Sol returned a read-only answer citing the three values and Start. The test did not determine why the earlier countdown was no longer visible. The app now shares full screens according to the global setting without a per-app prompt. The explicit timer request needs no additional app confirmation. The temporary screenshot and tracing code was removed before the final installation.
+
+On the Mac, 77 native tests and 102 Swift tests passed with `zsh scripts/check-navigation.zsh`. All 15 scripted scenarios and negative checks passed with `zsh scripts/check-general.zsh`. The [Clock contract test](Tools/ClockBench.swift) exercises the Swift planner and native authorization together on fictional snapshots, including a tab change, wheel adjustment, Start and countdown verification. Run `zsh scripts/check-clock.zsh` to repeat it. This test uses no device, real gestures or model calls. Generic text entry and horizontal paging were checked with fixtures only.
+
+### Earlier natural-language app requests
+
+The local suite passed 68 native tests and 84 Swift tests. Scripted replies exercised the real request handling code for “Set a 10m timer via the clock app”, three paraphrases, an invented duration, a mistaken inspection proposal and a read-only task phrased outside the existing app patterns. Missing, ambiguous and shortened app names were rejected. The Clock result is an explanation and a suggested separate ios-use timer request. No Clock timer execution, live model call or device test was performed for these changes.
+
+### Optional app notes
+
+Both signed iOS builds contained the expected Waymo and Lyft Markdown files. The local regression run passed 68 native and 78 Swift tests, including a check that a note cannot enable an unmarked control. All 15 scripted scenarios and negative checks passed without notes. The physical runs below preceded the notes. Their effect on live Sol decisions has not been measured.
+
 ## December 26, 2026
+
+### Shared navigation checks
+
+The new planner chooses from all locally verified controls on the current screen. The old provider scripts and pickup-first ordering have been removed from both image and text navigation. The following results are local regression checks.
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| `zsh scripts/check-navigation.zsh` | 68 native and 77 Swift tests passed | Mock accessibility trees exercise the actual page parser, dispatch eligibility and hit verification. Swift tests use scripted proposals and fixture evidence. |
+| `zsh scripts/check-general.zsh` | 15 scenarios and negative checks passed | Frozen simulation, including changed layouts, stale data and unsafe choices |
+| `zsh scripts/check-sol.zsh` | Passed | Offline session handling and engine selection |
+| iOS Debug and Release | Built and signatures verified | No device behavior implied |
+
+The fixtures include a different route, a single destination field with no recent results, reversed and side-by-side fields, renamed route editors, two Back actions on distinct screens, stale or repeated actions, conflicting payment controls and wrong-airport matches. The pickup tests also reject a missing selection, wrong app, enabled booking control, mismatched place, displaced OCR label and forged model arguments.
+
+### Supervised Waymo pickup checks
+
+On the physical iPhone, the initial shared planner reached “Choose a pickup” and stopped. The driver offered only Back. Waymo exposed a disabled “Request ride” underneath “Confirm pickup” in the accessibility tree. A read-only hit test matched the pickup button’s text and bounds. The revised driver recognizes that location-only control under the [checks described here](Live/README.md#how-ride-previews-work).
+
+An intermediate run stopped while the current location was still selected. Retrying from the editor reached a verified $15.16 estimate after one pickup tap. The final version also allows the exact pickup suggestion to replace the default without clearing it first. A recent place in a search list no longer causes the result to claim the agent reached the picker.
+
+Two comparisons used the approved full screens and a temporary Debug harness restricted to Ferry Building → San Francisco City Hall. Waymo started on its home screen with recent places. Uber and Lyft used associated links. Sol selected the next actions from the current screens. The setup and inspection flags were removed from the installed build.
+
+| Local time | Lyft Standard | Waymo | UberX |
+| --- | ---: | ---: | ---: |
+| 20:11 | $8.78 | $15.20 | $17.95 |
+| 20:12 | $8.78 | $15.16 | $17.95 |
+
+The first comparison selected both suggestions and tapped “Confirm pickup” once. The second chose the destination first. It rejected the resulting current-location quote, went back and corrected the pickup. Going back had cleared the prior selection authorization, so it used Back again to reveal the matching itinerary. Both screens showed a five-minute walk to the Waymo pickup and a three-minute walk at the destination. Lyft used a named pickup at the same building address, about 38 m from the pin. The cheaper discounted Standard price was distinct from its struck-through price. Each comparison log showed three model matches and session invalidation. No ride was requested. Other routes, a live search without recents and the offline models remain untested with this change.
+
+### Ride comparison from the home screen
+
+**These device results predate the shared navigation change.**
+
+Two consecutive full comparisons on the physical iPhone used “Compare uber lyft waymo from the ferry building to sf city hall”. Setup returned Waymo to its home screen before each comparison. Its recent places remained available. Neither test began with an existing itinerary. Uber and Lyft used associated route links. The Debug pilot used the chat planner, a route-limited test harness and approved full screens. The setup controls were removed after testing.
+
+Sol opened search, focused pickup, cleared the default current location, chose the matching street-address suggestions and went Back from the pickup chooser. The phone independently verified both stops and each standard fare. No pickup was confirmed and no ride was requested. I checked the visible screens against the app result. The second session reported invalidation.
+
+| Local time | Lyft Standard | Waymo | UberX | Evidence |
+| --- | ---: | ---: | ---: | --- |
+| 17:54 | $11.91 | $18.86 | $18.95 | Sol navigated Waymo. The final model call failed and local checks supplied its fare. |
+| 17:56 | $11.91 | $18.90 | $18.95 | Sol and local checks agreed on all three prices. |
+
+Lyft showed a pickup at a business at the same address, about 38 m from the pin. The cheaper Wait & Save option was a different class. Waymo included walking. Earlier development runs exposed a text or image hit inside a button, punctuation in field labels, distance suffixes on suggestions, transient keyboard and map changes and separate curbside addresses. A separate attempt successfully typed the Maps pickup into an empty field. A complete run without recent suggestions remains untested. Two successful runs of one route cannot establish reliability on other routes or future redesigns.
+
+### Full-screen fare review
+
+On Ferry Building → San Francisco City Hall, the first observed retry recovered Waymo by going back from its pickup picker to a matching itinerary. Lyft displayed a discounted Standard price, but OCR read the discount badge as “20% oft”. A language-corrected pass on the same capture recovered “20% off”. The reader now accepts a correction only at the same percentage and position and still checks the arithmetic and the original observed prices.
+
+With permission for this route, one replay compared Sol on four real screens using OCR text and positions, the bottom sheet alone, and the entire screenshot. All three modes got the three current amounts and returned no amount on the picker. Cropping lost the Uber and Lyft route headers. Full-screen Sol reversed the Waymo endpoints and misclassified the itinerary as a pickup screen. Median response times were 2.10 s, 2.34 s and 3.13 s respectively. This small replay used recorded frames and no phone inputs. No real screenshots or raw responses are included in the repository.
+
+Two subsequent live runs of the original wording verified all three fares. In the last, all three full-screen Sol readings agreed with the independent phone checks. Lyft displayed a named business at the same building address, about 38 m from the pickup pin. Waymo already had an itinerary. These runs do not establish reliability from an empty Waymo search. No ride was requested.
+
+### Scrolling on iPhone
+
+Sol passed [all fifteen fictional scenarios](Sim/General/sol-scroll.json) in 30 model calls. Five new cases covered multi-page search, reversing direction, reaching an unchanged page, a stale page and a payment prompt. The simulator supplied available actions.
+
+A separate physical-device test used a real SwiftUI list of 60 fictional trail entries in the Debug app. The driver verified movement down and up by tracking multiple labels. With Sol connected, ios-use started with Trail 22 offscreen, scrolled down four times and returned the exact visible row “Trail 22 · Elevation 242 m”. The session reported invalidation. This exercised native accessibility, hit testing, gesture dispatch, the production decision loop and evidence checks inside the test app. An earlier local check of Settings could not establish a suitable list and sent no gesture. Scrolling across third-party apps is still unverified.
+
+### General app inspection
+
+GPT-6.2 Sol passed [ten synthetic tasks](Sim/General/README.md) on iPhone in 17 calls, including a two-step Lyft redesign, an unfamiliar library and two cases where the screen changed before a proposed action or answer. The simulator assigned the available controls. This run did not open Lyft.
+
+A separate live Clock check used the new indexed driver without a model. The first version saw four tabs but could not establish selection. Handling nested native buttons and badges resolved this. The Timers editor suppressed navigation, so the diagnostic used the existing Clock tool to start on Stopwatch. The indexed driver switched tabs, verified selection and returned to the starting tab. The test did not start a timer or stopwatch.
+
+Mac screen tests exercise renamed fare and optional-detail controls, competing buttons, shifted prices and distractors. The changed Lyft path still needs a live check.
+
+### ChatGPT plan access on iPhone
+
+The [Debug plan check](MODELS.md#chatgpt-plan-check-debug-only) verified the sign-in and direct plan permission on a physical iPhone. The app retrieved nine visible models. GPT-6.1 Terra returned 52 for 37 + 15 and correctly identified the blue half of a generated image as RIGHT. Both requests reached `response.completed` using the plan connection without an API key.
+
+The catalog also listed GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol, GPT-6 Astra, GPT-6 Sol, GPT-6 Luna and GPT-5.6 Luna. Only Terra ran inference during this initial check. The check sent no phone screenshots and measured neither billing nor navigation performance. The subsequent [model benchmark](Sim/Plan/README.md) and general inspection checks used the same account. Sol is now the default.
+
+### Qwen3.5 tool composition and image feedback
+
+- On the iPhone, the same text prompt with two synthetic images identified the blue row correctly both times after its position was reversed. The language weights and image projector ran locally with llama.cpp. On the Mac, both CPU and Metal passed PNG, JPEG, text after vision and rejection of invalid data.
+- A live walking request from the Ferry Building in San Francisco to San Francisco City Hall used the device clock, a verified Maps travel duration and date arithmetic. Only the completed tool categories went into the test report. This checks composition, not the accuracy of the future travel estimate.
+- The final device build also completed “How many hours is 135 minutes and what time will it be that long from now?” The device report confirmed current time, duration extraction, conversion and addition. This run did not open Clock or start a timer.
+- A Clock test suppressed the first proposed tab tap on purpose. After two fresh reads showed no change, ios-use captured a transient tab strip, closed automation for image inference and reopened Clock. Earlier builds stopped at two overlapping list cells. The working build hit-tested in the foreground Clock app and required an enabled button with the exact expected label, frame and process. It selected Stopwatch with one real tap. Two fresh observations confirmed the selected tab. Both sessions reported invalidation. This test did not start the stopwatch or schedule a timer. A single successful recovery is not an estimate of its reliability.
+- The [Mac replay](Sim/Objectives/README.md) uses synthetic services, simulated tabs and the actual local Qwen model. Initial results were 10/12. The revised planner passed 12/12 and eight additional development cases, including deliberate stops. The suite does not test arbitrary app control.
 
 ### Everyday requests
 

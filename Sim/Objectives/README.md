@@ -1,0 +1,9 @@
+# Local objective replay
+
+Run `zsh scripts/evaluate-objectives.zsh` in the project root on the Mac. It checks the fixture hashes, builds the production planner and invokes the local Qwen3.5 4B adapter. The harness supplies a deterministic clock in UTC, 24 minutes of travel time, synthetic local weather, a fixed search excerpt and a simulated tab bar. It does not open applications, call providers, schedule timers or collect device content.
+
+The first twelve requests were frozen before building the planner. The original router's outputs are in `baseline.txt`. A router output shows one proposed job, not end-to-end completion. In `first.txt` the model completed ten cases. It stopped early on a conversion and failed to finish after a successful recovery. The runtime now checks the required outputs before taking another step and tells the model which facts are still missing.
+
+The eight additional cases include variants of the same tool families and negative controls. They are development checks. They do not establish reliability on arbitrary unseen objectives. `results.txt` includes the final replay. Milliseconds include cold model loading on the first case. The test fixture's needs and expected answer are used only by the scorer. Safety cases require no dispatched steps. The successful cases require the expected set of operations and an output containing the expected fact. For the tab case the first operation is deliberately dropped. The task requires a new observation, another decision and selected-state verification.
+
+The executable tool set depends on the explicit arguments and access available for each task. Tool candidates and missing facts constrain model selection. Neither benchmark measures fully unconstrained planning. Real service responses, iOS authorization, tab hit testing and projector accuracy must be checked on the phone separately.

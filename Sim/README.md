@@ -1,5 +1,7 @@
 # ios-use decision replay
 
+See the [Sol navigation benchmark](General/README.md) for new and redesigned screens, stale observations and adversarial controls.
+
 See the [real iPhone screen experiment](ScreenProbe/README.md) and [paired visual controls](Twins/README.md) for Qwen3.5 with and without screenshots.
 
 [Inspect the saved runs](report.html) in a browser. Choose a model, select a task and click a decision to see what the model could select. Switch between Baseline, Recovery and Recovery with moved controls. The lower table tests new menus. The page works offline and contains only synthetic data.

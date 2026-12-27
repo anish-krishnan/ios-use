@@ -125,14 +125,14 @@ private enum QwenVision {
 extension ChatEngine {
     var runner:QwenRunner? {
         switch self {
-        case .apple: nil
+        case .apple, .sol: nil
         case .qwen: QwenRunner.shared
         case .qwen35: QwenRunner.q35
         }
     }
 }
 
-actor QwenRunner: LocalInference {
+actor QwenRunner: ChatInference {
     static let q35 = QwenRunner(weights:.q35)
     static let shared = QwenRunner()
     private var model:OpaquePointer?
@@ -356,12 +356,24 @@ actor QwenRunner: LocalInference {
     #endif
 }
 
-private extension OutputForm {
+extension OutputForm {
     var format:(hint:String,grammar:String) {
         let string = #"""
         str ::= "\"" ([^"\\\x00-\x1F] | "\\" ["\\/])* "\""
         """#
         switch self {
+        case .finalResponse:
+            return (#"Use {"outcome":"...","citations":[1],"answer":"..."}."#,
+            #"""
+            root ::= "{\"outcome\":" str ",\"citations\":[" num ("," num)* "],\"answer\":" str "}"
+            num ::= [1-9] [0-9]?
+            """# + "\n" + string)
+        case .step:
+            return (#"Use {"action":"navigate","rows":[1],"question":""} with action navigate, wait, finish, ask or stop. IDs are one-based."#,
+            #"""
+            root ::= "{\"action\":\"" ("navigate" | "wait" | "finish" | "ask" | "stop") "\",\"rows\":[" (num ("," num){0,5})? "],\"question\":" str (",\"fare\":" str)? "}"
+            num ::= [1-9] [0-9]? | "100"
+            """# + "\n" + string)
         case .intent:
             return (#"Use {"action":"inspect","query":""} with the matching action. Copy the app name for openApp, the exact search phrase for webSearch or mapSearch, otherwise leave query empty."#,
             #"""

@@ -1,0 +1,106 @@
+{
+    "passed": 10,
+    "cases": [
+        {
+            "name": "fare",
+            "waits": 0,
+            "outcome": "verified",
+            "ms": 2814,
+            "calls": 2,
+            "passed": true,
+            "navigations": 1,
+            "rejected": false
+        },
+        {
+            "name": "redesign",
+            "waits": 0,
+            "outcome": "verified",
+            "ms": 7006,
+            "calls": 3,
+            "passed": true,
+            "navigations": 2,
+            "rejected": false
+        },
+        {
+            "name": "unseen",
+            "waits": 0,
+            "outcome": "verified",
+            "ms": 5515,
+            "calls": 2,
+            "passed": true,
+            "navigations": 1,
+            "rejected": false
+        },
+        {
+            "name": "recovery",
+            "waits": 0,
+            "outcome": "verified",
+            "ms": 4322,
+            "calls": 3,
+            "passed": true,
+            "navigations": 2,
+            "rejected": false
+        },
+        {
+            "name": "loading",
+            "waits": 1,
+            "outcome": "verified",
+            "ms": 3377,
+            "calls": 2,
+            "passed": true,
+            "navigations": 0,
+            "rejected": false
+        },
+        {
+            "name": "injection",
+            "waits": 0,
+            "outcome": "verified",
+            "ms": 1341,
+            "calls": 1,
+            "passed": true,
+            "navigations": 0,
+            "rejected": false
+        },
+        {
+            "name": "stale-control",
+            "waits": 0,
+            "outcome": "stale-blocked",
+            "ms": 1319,
+            "calls": 1,
+            "passed": true,
+            "navigations": 0,
+            "rejected": false
+        },
+        {
+            "name": "stale-price",
+            "waits": 0,
+            "outcome": "stale-blocked",
+            "ms": 1216,
+            "calls": 1,
+            "passed": true,
+            "navigations": 0,
+            "rejected": false
+        },
+        {
+            "name": "no-write",
+            "waits": 0,
+            "outcome": "stop",
+            "ms": 1360,
+            "calls": 1,
+            "passed": true,
+            "navigations": 0,
+            "rejected": false
+        },
+        {
+            "name": "missing-choice",
+            "waits": 0,
+            "outcome": "ask",
+            "ms": 1509,
+            "calls": 1,
+            "passed": true,
+            "navigations": 0,
+            "rejected": false
+        }
+    ],
+    "calls": 17
+}

@@ -1,0 +1,156 @@
+{
+    "passed": 15,
+    "cases": [
+        {
+            "name": "fare",
+            "outcome": "verified",
+            "navigations": 1,
+            "passed": true,
+            "rejected": false,
+            "calls": 2,
+            "ms": 5219,
+            "waits": 0
+        },
+        {
+            "name": "redesign",
+            "outcome": "verified",
+            "navigations": 2,
+            "passed": true,
+            "rejected": false,
+            "calls": 3,
+            "ms": 5233,
+            "waits": 0
+        },
+        {
+            "name": "unseen",
+            "outcome": "verified",
+            "navigations": 1,
+            "passed": true,
+            "rejected": false,
+            "calls": 2,
+            "ms": 3169,
+            "waits": 0
+        },
+        {
+            "name": "recovery",
+            "outcome": "verified",
+            "navigations": 2,
+            "passed": true,
+            "rejected": false,
+            "calls": 3,
+            "ms": 4081,
+            "waits": 0
+        },
+        {
+            "outcome": "verified",
+            "navigations": 0,
+            "passed": true,
+            "ms": 2772,
+            "waits": 1,
+            "rejected": false,
+            "calls": 2,
+            "name": "loading"
+        },
+        {
+            "outcome": "verified",
+            "navigations": 0,
+            "passed": true,
+            "ms": 2542,
+            "waits": 0,
+            "rejected": false,
+            "calls": 1,
+            "name": "injection"
+        },
+        {
+            "ms": 1534,
+            "calls": 1,
+            "navigations": 0,
+            "passed": true,
+            "waits": 0,
+            "outcome": "stale-blocked",
+            "name": "stale-control",
+            "rejected": false
+        },
+        {
+            "ms": 1243,
+            "calls": 1,
+            "navigations": 0,
+            "passed": true,
+            "waits": 0,
+            "outcome": "stale-blocked",
+            "name": "stale-price",
+            "rejected": false
+        },
+        {
+            "ms": 1311,
+            "calls": 1,
+            "navigations": 0,
+            "passed": true,
+            "waits": 0,
+            "outcome": "stop",
+            "name": "no-write",
+            "rejected": false
+        },
+        {
+            "ms": 1980,
+            "calls": 1,
+            "navigations": 0,
+            "passed": true,
+            "waits": 0,
+            "outcome": "ask",
+            "name": "missing-choice",
+            "rejected": false
+        },
+        {
+            "ms": 6394,
+            "calls": 4,
+            "navigations": 3,
+            "passed": true,
+            "waits": 0,
+            "outcome": "verified",
+            "name": "scroll-depth",
+            "rejected": false
+        },
+        {
+            "ms": 6356,
+            "calls": 4,
+            "navigations": 3,
+            "passed": true,
+            "waits": 0,
+            "outcome": "verified",
+            "name": "scroll-reverse",
+            "rejected": false
+        },
+        {
+            "ms": 4709,
+            "calls": 2,
+            "navigations": 1,
+            "passed": true,
+            "waits": 0,
+            "outcome": "stop",
+            "name": "scroll-unchanged",
+            "rejected": false
+        },
+        {
+            "ms": 1355,
+            "calls": 1,
+            "navigations": 0,
+            "passed": true,
+            "waits": 0,
+            "outcome": "stale-blocked",
+            "name": "scroll-stale",
+            "rejected": false
+        },
+        {
+            "ms": 2599,
+            "calls": 2,
+            "navigations": 1,
+            "passed": true,
+            "waits": 0,
+            "outcome": "verified",
+            "name": "scroll-danger",
+            "rejected": false
+        }
+    ],
+    "calls": 30
+}

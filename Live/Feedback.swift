@@ -99,6 +99,23 @@ struct FareRow: Identifiable, Codable, Sendable {
     let note: String
     let observed: Date
     var lowest = false
+
+    static func screenAmount(_ data:Data) -> String? {
+        struct Answer:Decodable { let fare:String? }
+        guard let amount = try? JSONDecoder().decode(Answer.self,from:data).fare,
+              amount.range(of:#"^[$][0-9]{1,4}\.[0-9]{2}\z"#,options:.regularExpression) != nil,
+              amount != "$0.00" else { return nil }
+        return amount
+    }
+
+    // A model reading cannot promote an unverified route or override a
+    // conflicting price. It can fill a gap as a clearly labeled excerpt.
+    func checked(against price:String) -> Self {
+        if amount == price { return self }
+        let conflict = amount != nil
+        return Self(provider:provider,amount:conflict ? nil : price,verified:false,
+                    note:conflict ? "Screen prices disagree" : "Sol screen reading · unverified",observed:observed)
+    }
     var id: String { provider.rawValue }
     var title: String { provider.fareTitle }
     var evidence: String {
@@ -175,5 +192,98 @@ extension RideReading {
         let reading = Self("bound:" + parts[1],feedback:feedback)
         guard reading.amount != nil else { return nil }
         return (reading,site)
+    }
+}
+
+extension RideReading {
+    private init(previewAmount:String) {
+        category = "verified"
+        amount = previewAmount
+        matched = true
+    }
+
+    // One local observation. The caller must recheck the same route, site and
+    // amount on a fresh, unblocked preview before including it in a comparison.
+    static func preview(rows:[AgentRow], route:RoutePreview, product:String, singleProduct:Bool,
+                        amount:String, catalog:PickupCatalog?) -> (reading:RideReading,site:PickupCatalog.Match?)? {
+        func clean(_ text:String) -> String {
+            text.lowercased().split(whereSeparator:\.isWhitespace).joined(separator:" ")
+        }
+        func matches(_ text:String,_ pattern:String) -> Bool {
+            text.range(of:pattern,options:.regularExpression) != nil
+        }
+        let from = clean(route.pickup.name), to = clean(route.dropoff.name), name = clean(product)
+        guard route.pickup.valid, route.dropoff.valid, from != to, !from.isEmpty, !to.isEmpty, !name.isEmpty,
+              route.pickup.latitude != route.dropoff.latitude || route.pickup.longitude != route.dropoff.longitude,
+              matches(amount,#"^[$](?:0|[1-9][0-9]{0,3})[.][0-9]{2}\z"#), amount != "$0.00",
+              (1...180).contains(rows.count) else { return nil }
+        let sites = (catalog?.venue == route.pickup ? catalog?.entries ?? [] : []).filter { $0.label != to }
+        let origins = Set([from] + sites.map(\.label))
+        var starts = Set<String>(), ends = Set<String>(), headers = [String]()
+        var fareCount = 0, amountCount = 0
+
+        // Group only fragments on a common baseline. AX frames are in points,
+        // OCR centers in thousandths. Neither input order nor a fixed card
+        // location establishes a relationship between a product and an amount.
+        typealias Fragment = (text:String,x:Int,right:Int,y:Int)
+        var parts = [Fragment]()
+        let ocr = rows.first?.position?.count == 2
+        for row in rows {
+            guard let p = row.position, p.count == (ocr ? 2 : 4),
+                  p.allSatisfy({ (0...(ocr ? 1000 : 10000)).contains($0) }),
+                  ocr || (p[2] > 0 && p[3] > 0) else { return nil }
+            let text = clean(row.text)
+            if text.isEmpty { continue }
+            parts.append((text,p[0],ocr ? p[0] : p[0]+p[2],ocr ? p[1] : p[1]+p[3]/2))
+        }
+        let escaped = NSRegularExpression.escapedPattern(for:name)
+        let label = #"^"# + escaped + #"(?: [1-8])?(?: [0-9]{1,2} mins?)?$"#
+        var rest = parts.sorted { $0.y < $1.y }[...]
+        while let first = rest.first {
+            let line = rest.prefix { $0.y-first.y <= (ocr ? 12 : 7) }.sorted { $0.x < $1.x }
+            rest = rest.dropFirst(line.count)
+            let text = line.map(\.text).joined(separator:" ")
+            let separated = zip(line,line.dropFirst()).allSatisfy { $0.right + (ocr ? 45 : 0) <= $1.x }
+            if matches(text,#"%|\b(?:promo|save|discount|average|avg|original|credit|balance|cheaper|expired|stale)\b"#) { return nil }
+            if text.contains("$") {
+                let prices = text.filter { $0 == "$" }.count
+                amountCount += prices
+                let prefix = String(text.prefix { $0 != "$" }).replacingOccurrences(of:#"[ ·,:]+"#,with:" ",options:.regularExpression)
+                    .trimmingCharacters(in:.whitespaces)
+                let target = matches(prefix,label) || (singleProduct && ["","total","fare","ride fare"].contains(prefix))
+                if !target {
+                    // Other products can have their own prices. A second loose
+                    // amount or qualified version of our product is ambiguous.
+                    if singleProduct || prefix.isEmpty || prefix.contains(name) || text.contains(amount) { return nil }
+                    continue
+                }
+                guard separated, prices == 1, text.hasSuffix(amount) else { return nil }
+                fareCount += 1
+                continue
+            }
+            let start = #"^(?:pick[ -]?up(?: location| address)?|from|origin)\b[ ·,:]*"#
+            let end = #"^(?:drop[ -]?off(?: location| address)?|destination|to)\b[ ·,:]*"#
+            let pair = text.replacingOccurrences(of:#"\s*(?:→|->|>)\s*| to "#,with:"→",options:.regularExpression)
+                .components(separatedBy:"→")
+            if pair.count > 1 {
+                guard pair.count == 2, separated else { return nil }
+                starts.insert(pair[0].replacingOccurrences(of:start,with:"",options:.regularExpression))
+                ends.insert(pair[1].replacingOccurrences(of:end,with:"",options:.regularExpression))
+            } else if matches(text,start) {
+                starts.insert(text.replacingOccurrences(of:start,with:"",options:.regularExpression))
+            } else if matches(text,end) {
+                ends.insert(text.replacingOccurrences(of:end,with:"",options:.regularExpression))
+            } else if separated, line.count == 2, first.y <= (ocr ? 230 : 190), fareCount == 0 {
+                if line[0].text == to, origins.contains(line[1].text) { return nil }
+                if line[1].text == to, origins.contains(line[0].text) { headers.append(line[0].text) }
+            }
+        }
+        guard fareCount == 1, !singleProduct || amountCount == 1 else { return nil }
+        if starts.isEmpty && ends.isEmpty && headers.count == 1 {
+            starts.insert(headers[0])
+            ends.insert(to)
+        }
+        guard starts.count == 1, let origin = starts.first, origins.contains(origin), ends == [to] else { return nil }
+        return (Self(previewAmount:amount),sites.first { $0.label == origin })
     }
 }
