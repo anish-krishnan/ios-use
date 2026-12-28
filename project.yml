@@ -20,6 +20,7 @@ targets:
       - Tools/ChatBench.swift
       - Tools/GeneralBench.swift
       - Tools/InteractionBench.swift
+      - Tools/PolicyBench.swift
       - Replay/Replay.swift
       - path: Replay/cases.json
         buildPhase: resources

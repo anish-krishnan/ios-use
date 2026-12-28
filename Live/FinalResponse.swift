@@ -25,11 +25,12 @@ struct PhoneResult: Codable, Equatable, Sendable {
         let provider: PhoneApp?
         let route: RouteInput?
         let qualification: String?
+        let screen: ScreenEvidence?
 
         init(_ source: String, _ value: String, subject: String? = nil,
              verification: Outcome? = nil, observedAt: Date? = nil,
              kind: Kind? = nil, provider: PhoneApp? = nil, route: RouteInput? = nil,
-             qualification: String? = nil) {
+             qualification: String? = nil, screen: ScreenEvidence? = nil) {
             self.source = source
             self.value = value
             self.subject = subject ?? source
@@ -39,12 +40,13 @@ struct PhoneResult: Codable, Equatable, Sendable {
             self.provider = provider
             self.route = route
             self.qualification = qualification
+            self.screen = screen
         }
 
         func captured(in result: PhoneResult) -> Self {
             Self(source,value,subject:subject,verification:verification ?? result.outcome,
                  observedAt:observedAt ?? result.observedAt,kind:kind,provider:provider,
-                 route:route,qualification:qualification)
+                 route:route,qualification:qualification,screen:screen)
         }
     }
 
@@ -64,12 +66,19 @@ struct PhoneResult: Codable, Equatable, Sendable {
         self.observedAt = observedAt
     }
 
-    static func screen(_ page: AgentPage, citing ids: [Int], completed: [(Interaction.Grant,Date)] = []) -> Self {
+    static func screen(_ page: AgentPage, citing ids: [Int], completed: [(Interaction.Grant,Date)] = [],
+                       observation: ScreenObservation? = nil) -> Self {
         let visible = ids.map { index in
             let row = page.rows[index]
             let state = (row.selected ? " selected" : "") + (row.enabled ? "" : " disabled")
-            return Fact(page.app + " " + row.role + state,row.text,
-                        subject:row.label.isEmpty ? nil : row.label)
+            let source = page.app + " " + row.role + state
+            let subject = row.label.isEmpty ? source : row.label
+            let screen = observation.map {
+                ScreenEvidence(observation:$0,subject:subject,claim:"Displayed text",value:row.text,
+                               rows:[index],region:[],uncertainties:[],product:nil,currency:nil,route:nil)
+            }
+            return Fact(source,row.text,subject:subject,verification:observation == nil ? nil : .observed,
+                        observedAt:observation?.capturedAt,screen:screen)
         }
         // A confirmed value might already have been present. A dispatched
         // tap establishes no fact about the screen that followed it.
@@ -83,30 +92,65 @@ struct PhoneResult: Codable, Equatable, Sendable {
                 return Fact(page.app,label,subject:"Tap sent only",verification:.observed,observedAt:seen,kind:.input)
             }
         }
-        return Self(.observed,visible + prior,receipt:.screen)
+        return Self(.observed,visible + prior,observedAt:observation?.capturedAt ?? .now,receipt:.screen)
     }
 
     static func fares(_ rows: [FareRow], summary: String, complete: Bool,
-                      route: RoutePreview? = nil, now: Date = .now) -> Self {
+                      route: RoutePreview? = nil, now: Date = .now, task: UUID? = nil) -> Self {
         let endpoints = route.map { RouteInput(pickup:$0.pickup.name,dropoff:$0.dropoff.name) }
+        var tasks = Set(rows.compactMap { $0.screen?.observation.task })
+        if let task { tasks.insert(task) }
+        let related = tasks.count <= 1 && Set(rows.map(\.provider)).count == rows.count
         let estimates = rows.map { row -> Fact in
             let fresh = (0...60).contains(now.timeIntervalSince(row.observed))
-            let amount = row.verified && fresh ? row.amount : nil
-            return Fact(row.title,amount ?? "No verified estimate",
-                        verification:amount == nil ? .unverified : .verified,
+            let amount = related && row.eligible(for:route,now:now) ? row.amount : nil
+            let status: Outcome = amount == nil ? .unverified : row.verified ? .verified : .observed
+            // Never pass rejected amounts to the writer through nested evidence.
+            return Fact(row.title,amount ?? "No comparable estimate",verification:status,
                         observedAt:row.observed,kind:.estimate,provider:row.provider,route:endpoints,
-                        qualification:amount == nil ? nil : row.note)
+                        qualification:fresh ? row.tripNote : "Estimate expired",
+                        screen:amount == nil ? nil : row.screen)
         }
         // The summary can also contain amounts. A stale sample invalidates
         // those amounts even when the upstream ranking was valid at the time.
-        let valid = estimates.filter { $0.verification == .verified }.count
-        let stale = valid != rows.filter(\.verified).count
-        let status: Outcome = complete && valid == rows.count && valid > 0 ? .verified : .partial
-        let comparison = Fact("Phone comparison",stale ? "The fare check expired." : summary,
+        let stale = rows.contains { $0.amount != nil && !(0...60).contains(now.timeIntervalSince($0.observed)) }
+        let comparable = !rows.isEmpty && estimates.allSatisfy { $0.verification != .unverified }
+        let observed = estimates.contains { $0.verification == .observed }
+        let status: Outcome = complete && comparable ? (observed ? .observed : .verified) : .partial
+        let validSummary = related && (!complete || comparable)
+        let comparison = Fact("Phone comparison",stale ? "The fare check expired." :
+                              validSummary ? summary : "Insufficient evidence to compare fares.",
                               subject:"Route comparison",verification:status,observedAt:now,
                               kind:.comparison,route:endpoints)
         let booking = Fact("Booking","No ride booked.",verification:.verified)
         return Self(status,[comparison,booking] + estimates,required:[booking.value],observedAt:now,receipt:.preview)
+    }
+}
+
+extension PhoneResult.Fact {
+    var fareLine:String? {
+        guard kind == .estimate, let provider else { return nil }
+        let line = provider.fareTitle + " at " + value
+        guard let qualification, !qualification.isEmpty else { return line }
+        return line + " · " + qualification
+    }
+}
+
+extension FareRow {
+    // Keep the complete validated text for plain-text readers. In chat, omit
+    // a standalone estimate only when the table already shows that same fact.
+    static func tableSummary(_ answer:String, rows:[Self], facts:[PhoneResult.Fact]) -> String {
+        guard !rows.isEmpty else { return answer }
+        let duplicates = Set(facts.compactMap { fact -> String? in
+            guard let line = fact.fareLine, rows.contains(where: {
+                $0.provider == fact.provider && $0.amount == fact.value && $0.observed == fact.observedAt &&
+                    ($0.verified || $0.isObservation) &&
+                    ($0.tripNote == fact.qualification || $0.note == fact.qualification)
+            }) else { return nil }
+            return line
+        })
+        let summary = answer.components(separatedBy:"\n").filter { !duplicates.contains($0) }.joined(separator:"\n")
+        return summary.isEmpty ? answer : summary
     }
 }
 
@@ -145,6 +189,7 @@ enum FinalResponse {
         let historical: Bool
         let result: PhoneResult
         let context: [ChatTurn.Context]?
+        let orderedObservations: Int?
     }
 
     private struct Reply: Decodable {
@@ -179,9 +224,10 @@ enum FinalResponse {
     When any facts have kind comparison or estimate, insert them as intact references in answer.
     Use [[N]] for the one-based fact N and include N in citations. The phone replaces each such
     reference with the complete comparison or the service and its fare, with the route attached.
-    Include each comparison once. Add verified estimates only where they supply missing details.
-    Do not write any provider name, route endpoint, ranking, savings or price yourself.
-    Include required warnings.
+    Include each comparison once, followed by each observed or verified estimate once, one per line.
+    A screen observation is an estimate, never independent confirmation. The phone supplies
+    qualifications. Omit unverified estimates. Never write a provider, route, ranking, savings,
+    qualification or price yourself. For fare results use just the references and required warnings.
     """
 
     // Protect independent measurements as whole claims. A previous control
@@ -234,9 +280,17 @@ enum FinalResponse {
     // rejected reply always leaves the local result intact, including on cancel.
     static func compose(question: String, result: PhoneResult, historical: Bool = false,
                         context: [ChatTurn.Context] = [], using engine: any ChatInference) async -> String? {
+        // A comparison made entirely of linked observations can use the
+        // citations themselves as the presentation order. Keep warnings,
+        // historical answers and qualified outcomes on the full writer path.
+        let ordered = !historical && result.outcome == .observed && result.required.isEmpty &&
+            result.facts.count > 1 && result.facts.allSatisfy {
+                $0.kind == nil && ($0.verification ?? result.outcome) == .observed
+            } && linkedClaims(result).count == result.facts.count
         guard !Task.isCancelled, (try? IntentGate.message(question)) != nil, !result.facts.isEmpty,
               let data = try? JSONEncoder().encode(Input(question:question,historical:historical,result:result,
-                                                      context:context.isEmpty ? nil : Array(context.suffix(2)))),
+                                                      context:context.isEmpty ? nil : Array(context.suffix(2)),
+                                                      orderedObservations:ordered ? result.facts.count : nil)),
               data.count <= 24_000 else { return nil }
         let prompt = prompt(for:result)
         do {
@@ -287,11 +341,20 @@ enum FinalResponse {
         let facts = result.facts
         let linked = linkedClaims(result)
         let estimates = facts.filter { $0.kind == .estimate }
-        let verified = estimates.filter { $0.verification == .verified }
-        if !historical {
-            for fact in verified {
-                guard let captured = fact.observedAt,
-                      (0...60).contains(now.timeIntervalSince(captured)) else { return nil }
+        let quotes = estimates.filter { $0.verification == .verified || $0.verification == .observed }
+        for fact in quotes {
+            guard let captured = fact.observedAt,
+                  historical || (0...60).contains(now.timeIntervalSince(captured)) else { return nil }
+            // A stored answer must keep its original observation and status.
+            // Earlier archives contain independently checked quotes without screen references.
+            if let screen = fact.screen {
+                guard let provider = fact.provider, screen.subject == provider.rawValue,
+                      screen.observation.bundle == provider.bundle, screen.observation.capturedAt == captured,
+                      screen.product == provider.standardProduct, screen.currency == "USD",
+                      screen.value == fact.value, screen.route == fact.route,
+                      screen.uncertainties.isEmpty else { return nil }
+            } else if fact.verification != .verified {
+                return nil
             }
         }
 
@@ -314,7 +377,8 @@ enum FinalResponse {
             }
             // A single named, route-less quote also has an unambiguous
             // association when only its own service and amount appear.
-            guard linked.isEmpty, verified.count == 1, let quote = verified.first, quote.route == nil,
+            guard linked.isEmpty, quotes.count == 1, let quote = quotes.first, quote.route == nil,
+                  quote.verification == .verified,
                   citations.contains(where:{ facts[$0-1] == quote }),
                   draft.contains(quote.source), quantities(in:draft) == [quote.value],
                   estimates.filter({ $0 != quote }).allSatisfy({
@@ -339,8 +403,8 @@ enum FinalResponse {
             switch fact.kind {
             case .comparison: rendered += fact.value
             case .estimate:
-                guard let provider = fact.provider, fact.verification == .verified else { return nil }
-                rendered += provider.fareTitle + " at " + fact.value
+                guard let line = fact.fareLine, quotes.contains(fact) else { return nil }
+                rendered += line
             case .input, nil:
                 guard estimates.isEmpty || linked.contains(id) else { return nil }
                 let subject = fact.subject ?? fact.source
@@ -378,10 +442,16 @@ enum FinalResponse {
             for id in linked.intersection(used) where !lines.contains("[[\(id)]]") { return nil }
         }
         for (index,fact) in facts.enumerated() where fact.kind == .estimate || fact.kind == .comparison {
-            if fact.kind == .comparison && !used.contains(index+1) { return nil }
+            if (fact.kind == .comparison || fact.screen != nil) && !used.contains(index+1) { return nil }
             for term in [fact.provider?.rawValue,fact.provider?.fareTitle,fact.route?.pickup,fact.route?.dropoff].compactMap({ $0 }) {
                 if IntentGate.containsWord(term,in:freeText) { return nil }
             }
+        }
+        // A model can order a comparison but it cannot add a second
+        // ranking or upgrade an observed quote by surrounding it with prose.
+        if !historical && !estimates.isEmpty && linked.isEmpty {
+            let extra = result.required.reduce(freeText) { $0.replacingOccurrences(of:$1,with:"") }
+            guard extra.allSatisfy({ $0.isWhitespace || $0.isPunctuation }) else { return nil }
         }
         return rendered
     }

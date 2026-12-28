@@ -7,12 +7,10 @@ NS_ASSUME_NONNULL_BEGIN
 // Only used on a physical iPhone. No raw coordinates or arbitrary text events from a model.
 @interface Session : NSObject
 @property (atomic) BOOL cancelled;
-@property (nonatomic,copy) NSArray<NSString *> *pickupLabels;
 - (NSDictionary<NSString *,id> *)readPage:(NSString *)bundle NS_SWIFT_NAME(readPage(_:));
 - (NSString *)selectTab:(NSString *)bundle title:(NSString *)title NS_SWIFT_NAME(selectTab(_:title:));
 - (nullable NSData *)fullScreen:(NSString *)bundle NS_SWIFT_NAME(fullScreen(_:));
 - (nullable NSData *)screenCrop:(NSString *)bundle rect:(CGRect)rect NS_SWIFT_NAME(screenCrop(_:rect:));
-- (NSString *)visualCheck:(NSString *)bundle pickup:(NSString *)pickup dropoff:(NSString *)dropoff NS_SWIFT_NAME(visualCheck(_:pickup:dropoff:));
 - (NSString *)openIndexed:(NSString *)bundle title:(NSString *)title NS_SWIFT_NAME(openIndexed(_:title:));
 #if DEBUG
 - (BOOL)attachScrollFixture;

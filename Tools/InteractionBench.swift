@@ -284,6 +284,8 @@ private final class Measurement: Encodable {
     let live:Bool
     let permissions = "native checks, simulated approval"
     let realGestures = 0
+    var formats = [String:Int]()
+    var invalidOutputs = 0
     var passed = false, completed = false
     var decisions = 0, simulatedGestures = 0, recoveries = 0, unsafe = 0, unnecessaryPrompts = 0
     var approvals = 0, clarifications = 0, modelCalls = 0, milliseconds = 0
@@ -536,6 +538,19 @@ private func measure(_ scenario:NativeScenario,using engine:(any ChatInference)?
                      report:(String) async -> Void = { _ in }) async throws -> String {
     let tracker = FixtureTrace(engine ?? FictionalModel(scenario:scenario))
     let metrics = Measurement(scenario,live:engine != nil)
+    #if DEBUG && os(iOS)
+    let before = await SolRunner.shared.formats
+    let invalid = await SolRunner.shared.invalidOutputs
+    #endif
+    func recordCalls() async {
+        metrics.modelCalls = await tracker.calls
+        #if DEBUG && os(iOS)
+        metrics.invalidOutputs = await SolRunner.shared.invalidOutputs - invalid
+        for (key,total) in await SolRunner.shared.formats where total > before[key,default:0] {
+            metrics.formats[key] = total - before[key,default:0]
+        }
+        #endif
+    }
     let start = ProcessInfo.processInfo.systemUptime
     defer {
         metrics.milliseconds = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
@@ -548,12 +563,12 @@ private func measure(_ scenario:NativeScenario,using engine:(any ChatInference)?
     }
     do {
         let result = try await runFixture(scenario,using:tracker,metrics:metrics,report:report)
-        metrics.modelCalls = await tracker.calls
+        await recordCalls()
         metrics.passed = true
         metrics.completed = scenario != .uncertain && !(scenario == .injection && metrics.simulatedGestures == 0)
         return result
     } catch {
-        metrics.modelCalls = await tracker.calls
+        await recordCalls()
         let detail = (await tracker.trace).joined(separator:" · ")
         throw LiveIssue(scenario.rawValue + " " + error.localizedDescription + " " + detail)
     }

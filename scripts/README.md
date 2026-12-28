@@ -31,6 +31,24 @@ The first device build downloads and verifies the pinned llama.cpp framework. Fo
 
 After installing directly from Xcode or changing the apps on the phone, run `zsh scripts/install-ios.zsh DEVICE_ID --index-only`. Try **Which tabs are visible in Clock?** Only approve an automation prompt for a request you just started. See the [phone guide](../Live/README.md) for permissions and limitations.
 
+### Optional current-pickup demo
+
+For a Debug build on a paired iPhone, run `python3 scripts/demo-location.py DEVICE` on the Mac. Replace `DEVICE` with the iPhone identifier from `xcrun devicectl list devices`. Leave the Mac awake, the terminal open and the phone connected. Open the chat drawer and turn on **Simulate location**. Wait for the Ferry Building end time, close the drawer and ask “Compare Uber, Lyft and Waymo to the Palace of Fine Arts.”
+
+Simulation affects **all apps** and can trigger Find My alerts. Turn the switch off and wait for confirmation before disconnecting. The helper asks Xcode to clear the simulation after ten minutes or on normal exit. A disconnected or sleeping Mac cannot reset it. If the reset is unconfirmed, reconnect, reopen the helper and tap **Reset**. Use the clear command below if needed.
+
+The helper checks a request file in this app's private container through Xcode and writes a matching receipt. Only a fresh switch request can enable the fixed location. It exits after two idle hours. Run `python3 scripts/test-demo-location.py` to exercise this protocol without a device.
+
+For manual control without the helper, use these Xcode commands.
+
+```zsh
+xcrun devicectl device simulate location coordinate --device DEVICE --latitude 37.7954423 --longitude=-122.3936241
+# In ios-use ask “Compare Uber, Lyft and Waymo to the Palace of Fine Arts.”
+xcrun devicectl device simulate location clear --device DEVICE
+```
+
+Always run the clear command after testing, including after an interruption. For a public recording, disclose the simulated pickup and remove personal information, notifications and payment details before sharing.
+
 ## Command reference
 
 Prefix each command with `zsh scripts/`. Keep the same `IOS_USE_BUNDLE_ID` for all phone commands. See [model setup](../MODELS.md) for the exact weights and storage requirements.
@@ -47,7 +65,8 @@ Prefix each command with `zsh scripts/`. Keep the same `IOS_USE_BUNDLE_ID` for a
 | `check-vision.zsh [cpu\|metal]` | Test the vision adapter with synthetic images. |
 | `benchmark-chat.zsh vl q35` | Run the native chat benchmark on the Mac. |
 | `benchmark-phone.zsh DEVICE_ID q35` | Restart the Debug app and copy the benchmark report. Use `vl` for Qwen3-VL. |
-| `check-navigation.zsh` | Test the native screen and input checks and Swift planning on the Mac. |
+| `check-sol.zsh` | Exercise transport fallback, writer isolation, session handling and model selection offline. |
+| `check-navigation.zsh` | Test native screen and input checks, Swift planning, strict action and response schemas, streaming errors and evidence validation on the Mac. |
 | `check-clock.zsh` | Run thirteen fictional scenarios including ferry, train, gallery and cross-app reads through native permission checks, then verify a simulated Clock countdown. Report scripted decisions, simulated gestures, recoveries, unsafe dispatches, approvals, extra prompts and elapsed time. |
 | `check-general.zsh` | Run the frozen fictional navigation scenarios and negative checks. |
 | `check-intents.zsh` | Print plans for sample requests. |

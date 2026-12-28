@@ -1,7 +1,50 @@
 import SwiftUI
 import Combine
 import MapKit
+import CoreLocation
+import Vision
 import FoundationModels
+
+// One request owns the manager. Never monitor between tasks or use a cached
+// location from the conversation when the user changes their destination.
+@MainActor
+private final class PickupFix: NSObject, CLLocationManagerDelegate {
+    private var latest:CLLocation?
+
+    nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {
+        guard let last = locations.last else { return }
+        Task { @MainActor in self.latest = last }
+    }
+
+    func read() async throws -> CLLocation {
+        let manager = CLLocationManager()
+        manager.delegate = self
+        defer { manager.delegate = nil; withExtendedLifetime(self) {} }
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        let permissionDeadline = ContinuousClock.now.advanced(by:.seconds(45))
+        if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+        while manager.authorizationStatus == .notDetermined || UIApplication.shared.applicationState == .inactive {
+            guard ContinuousClock.now < permissionDeadline else { throw LiveIssue("Please provide a pickup address.") }
+            try await Task.sleep(for:.milliseconds(150))
+        }
+        guard manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways,
+              manager.accuracyAuthorization == .fullAccuracy else {
+            throw LiveIssue("I need a pickup address or precise location access to check those fares.")
+        }
+        try Task.checkCancellation()
+        guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
+        manager.startUpdatingLocation()
+        defer { manager.stopUpdatingLocation() }
+        let deadline = ContinuousClock.now.advanced(by:.seconds(12))
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
+            if let latest, CurrentPickup.usable(latest,now:.now) { return latest }
+            try await Task.sleep(for:.milliseconds(150))
+        }
+        throw LiveIssue("I couldn’t get a precise pickup. Please give a pickup address.")
+    }
+}
 
 struct Place: Identifiable {
     let id = UUID()
@@ -245,6 +288,15 @@ final class LiveAgent: ObservableObject {
                                                 historical:historical,
                                                 context:historical || continued ? ChatTurn.recentContext(turns) : [],
                                                 using:SolRunner.shared)
+        if !historical, phoneResult.facts.contains(where:{ fact in
+            guard fact.kind == .estimate, fact.verification != .unverified, let time = fact.observedAt else { return false }
+            return !(0...60).contains(Date.now.timeIntervalSince(time))
+        }) {
+            for i in fareRows.indices { fareRows[i].lowest = false }
+            status = "A fare expired before I could finish the comparison. No ride booked."
+            answered = false
+            return
+        }
         status = reply ?? fallback
         if reply != nil { record("Wrote the reply with Sol from the phone’s results") }
     }
@@ -313,6 +365,26 @@ final class LiveAgent: ObservableObject {
         case .tool(let tool): try await runTool(tool)
         case .objective(let scope): try await calculate(scope)
         case .history: try await recap()
+        case .faresFromHere(let destination,let apps):
+            guard activeEngine == .sol, allowed.contains(.maps), Set(apps).isSubset(of:allowed),
+                  !apps.isEmpty, apps.allSatisfy(\.ride), UIApplication.shared.applicationState == .active
+            else { throw IntentGate.unsupported }
+            context = ChatContext()
+            expires = Date().addingTimeInterval(90)
+            progress("Finding your pickup…",code:"resolving current pickup")
+            let locator = PickupFix()
+            let fix = try await locator.read()
+            try Task.checkCancellation()
+            guard allowed.contains(.maps), let reverse = MKReverseGeocodingRequest(location:fix) else {
+                throw LiveIssue("I couldn’t identify your pickup. Please give an address.")
+            }
+            let candidates = (try? await reverse.mapItems) ?? []
+            try Task.checkCancellation()
+            guard let pickup = CurrentPickup.resolve(fix,places:candidates.compactMap(Self.point),now:.now) else {
+                throw LiveIssue("I couldn’t match your location to one pickup. Please give an address.")
+            }
+            record("Located the pickup with Apple Maps")
+            try await previewFares(pickup:pickup,destination:destination,apps:apps,current:true)
         case .job(let job):
             if let trip = context.trip, !request.contains(trip.pickup), !request.contains(trip.dropoff) {
                 if case .compare(let next,_) = job { continued = next == trip }
@@ -420,7 +492,13 @@ final class LiveAgent: ObservableObject {
         try Task.checkCancellation()
         context.remember(job,request:request)
         record(job.preview)
-        expires = Date().addingTimeInterval(90)
+        // Multiple app launches and brief interruptions can consume the
+        // navigation budget. Individual fare evidence still expires in 60s.
+        if case .compare(_,let providers) = job, providers.count > 1 {
+            expires = Date().addingTimeInterval(120)
+        } else {
+            expires = Date().addingTimeInterval(90)
+        }
         try await execute(job)
     }
 
@@ -614,25 +692,37 @@ final class LiveAgent: ObservableObject {
             progress(estimate,code:"eta verified " + mode.rawValue)
         case .route(let trip), .compare(let trip,_):
             let pickup = try await resolve(trip.pickup, start:true)
-            let dropoff = try await resolve(trip.dropoff, start:false,origin:pickup)
-            try Task.checkCancellation()
-            guard expires > Date(), UIApplication.shared.applicationState == .active else { throw LiveIssue("The task expired.") }
-            let preview = RoutePreview(pickup:pickup, dropoff:dropoff)
-            steps.append(pickup.name + " → " + dropoff.name)
-            var catalog: PickupCatalog?
-            if (activeEngine == .sol || job.apps.contains(.lyft)), PickupCatalog.supports(pickup) {
-                record("Check Maps for named pickup points at the requested building")
-                catalog = try await PickupCatalog.lookup(at:pickup) { lookup in
-                    guard self.allowed.isSuperset(of:job.apps), self.expires > Date(),
-                          UIApplication.shared.applicationState == .active else {throw CancellationError()}
-                    self.search = lookup
-                }
-                try Task.checkCancellation()
-            }
-            try await observe(job.apps.filter(\.ride), place:nil, route:preview,catalog:catalog)
+            try await previewFares(pickup:pickup,destination:trip.dropoff,apps:job.apps.filter(\.ride))
         case .inspect(let apps):
             try await observe(apps,place:nil)
         }
+    }
+
+    private func previewFares(pickup:MapPoint,destination:String,apps:[PhoneApp],current:Bool = false) async throws {
+        guard expires > Date(), allowed.contains(.maps), Set(apps).isSubset(of:allowed),
+              UIApplication.shared.applicationState == .active else { throw CancellationError() }
+        var dropoff = try await resolve(destination, start:false,origin:pickup)
+        if activeEngine == .sol, !destination.contains(where:\.isNumber),
+           let reverse = MKReverseGeocodingRequest(location:CLLocation(latitude:dropoff.latitude,longitude:dropoff.longitude)),
+           let sites = try? await reverse.mapItems, sites.count == 1, let site = Self.point(sites[0]) {
+            dropoff.nearbyVenueStreet = dropoff.alternateStreet(for:destination,reverse:site)
+            dropoff.confirmedStreet = dropoff.streetAtPin(site)
+        }
+        try Task.checkCancellation()
+        guard expires > Date(), UIApplication.shared.applicationState == .active else { throw LiveIssue("The task expired.") }
+        let preview = RoutePreview(pickup:pickup, dropoff:dropoff, usesCurrentPickup:current)
+        steps.append(pickup.name + " → " + dropoff.name)
+        var catalog: PickupCatalog?
+        if (activeEngine == .sol || apps.contains(.lyft)), PickupCatalog.supports(pickup) {
+            record("Check Maps for named pickup points at the requested building")
+            catalog = try await PickupCatalog.lookup(at:pickup) { lookup in
+                guard self.allowed.contains(.maps), self.allowed.isSuperset(of:apps), self.expires > Date(),
+                      UIApplication.shared.applicationState == .active else {throw CancellationError()}
+                self.search = lookup
+            }
+            try Task.checkCancellation()
+        }
+        try await observe(apps, place:nil, route:preview,catalog:catalog)
     }
 
     private func pursue(_ scope:ObjectiveScope, engine:any ChatInference) async throws {
@@ -734,6 +824,14 @@ final class LiveAgent: ObservableObject {
         return seconds
     }
 
+    private static func point(_ item:MKMapItem) -> MapPoint? {
+        guard let name = item.name else { return nil }
+        let c = item.location.coordinate
+        return MapPoint(name:name,address:item.address?.fullAddress ?? "",latitude:c.latitude,longitude:c.longitude,
+                        isAirport:item.pointOfInterestCategory == .airport,city:item.addressRepresentations?.cityName,
+                        category:item.pointOfInterestCategory?.rawValue.replacingOccurrences(of:"MKPOICategory",with:""))
+    }
+
     private func resolve(_ phrase: String, start: Bool, origin: MapPoint? = nil) async throws -> MapPoint {
         try Task.checkCancellation()
         let role = start ? "pickup" : "destination"
@@ -747,11 +845,7 @@ final class LiveAgent: ObservableObject {
             do { response = try await lookup.start() }
             catch { throw LiveIssue("Maps could not find the " + role + ". Try a street address and city.") }
             try Task.checkCancellation()
-            return response.mapItems.compactMap { item -> MapPoint? in
-                guard let name = item.name else { return nil }
-                let c = item.location.coordinate
-                return MapPoint(name:name,address:item.address?.fullAddress ?? "",latitude:c.latitude,longitude:c.longitude,isAirport:item.pointOfInterestCategory == .airport,city:item.addressRepresentations?.cityName)
-            }
+            return response.mapItems.compactMap(Self.point)
         }
         let points = try await candidates(phrase)
         var airports = [MapPoint]()
@@ -778,6 +872,21 @@ final class LiveAgent: ObservableObject {
             guard approved else { throw LiveIssue("The approved public " + role + " did not match.") }
         }
         #endif
+        if start, allowed.contains(.maps), result.requestedTitle(phrase) != nil ||
+            result.name.lowercased().hasPrefix(phrase.lowercased() + " ") {
+            try Task.checkCancellation()
+            let center = CLLocationCoordinate2D(latitude:result.latitude,longitude:result.longitude)
+            let lookup = MKLocalSearch(request:MKLocalPointsOfInterestRequest(center:center,radius:PickupCatalog.radius))
+            search = lookup
+            let nearby = (try? await lookup.start().mapItems.compactMap(Self.point)) ?? []
+            try Task.checkCancellation()
+            var venue = result
+            venue.shortTitle = result.matchingTitle(phrase,nearby:nearby)
+            if result.requestedTitle(phrase) != nil, let pins = try? await candidates(result.address) {
+                venue.entrance = result.streetEntrance(for:phrase,addresses:pins,nearby:nearby)
+            }
+            return venue
+        }
         return result
     }
 
@@ -935,6 +1044,8 @@ final class LiveAgent: ObservableObject {
         var excerpts = [String]()
         var observation:PhoneResult?
         var countdown:ClockCountdown?
+        var modelUnavailable = false
+        var quote:FareRow?
         var locationPicker = false
         var amount:String?
         var evidence:(reading:RideReading,site:PickupCatalog.Match?)?
@@ -973,7 +1084,13 @@ final class LiveAgent: ObservableObject {
         var result = NavigationResult()
         let provider = PhoneApp.allCases.first { $0.bundle == app.bundle }
         let appNote = provider.flatMap { AppKnowledge.note(for:$0) }
-        var planner = GeneralAgent(goal:scope.goal,app:app.name,preview:isFare,hasImage:visual,appNote:appNote,effect:scope.effect,search:scope.search,earlier:scope.earlier,context:scope.context)
+        let request:QuoteRequest?
+        if let preview, let route, activeEngine == .sol {
+            request = QuoteRequest(product:preview.standardProduct,route:route,catalog:catalog)
+        } else { request = nil }
+        var planner = GeneralAgent(goal:scope.goal,app:app.name,preview:isFare,hasImage:visual,appNote:appNote,
+                                   effect:scope.effect,search:scope.search,earlier:scope.earlier,context:scope.context,quote:request)
+        var recheckedQuote = false, retriedObservation = false
         let extended = isFare || scope.effect != .browse
         let deadline = ContinuousClock.now.advanced(by:.seconds(extended ? 83 : 33))
         func check() throws {
@@ -992,17 +1109,37 @@ final class LiveAgent: ObservableObject {
                 throw LiveIssue("Couldn’t verify the foreground ride app. I stopped.")
             }
         }
-        var unstable = 0
-        var beforeDispatch:AgentPage?
-        for _ in 0..<(planner.limit + 4) {
+        // A banner can briefly obscure the app. Wait only for observations,
+        // never inside dispatch. Every read still requires the same sole
+        // foreground process and live session. Prompts stop immediately.
+        func readPage() async throws -> [String:Any] {
             try check()
             var raw = await offMain { reader.readIndexed(app.bundle) }
-            for _ in 0..<3 where raw["error"] as? String == "transition" {
-                try await Task.sleep(for:.milliseconds(350))
+            for attempt in 0..<20 {
+                let issue = raw["error"] as? String
+                let focus = issue == "focus" && isFare
+                guard focus || (issue == "transition" && attempt < 3) else { break }
+                try await Task.sleep(for:.milliseconds(focus ? 650 : 350))
                 try check()
                 raw = await offMain { reader.readIndexed(app.bundle) }
             }
-            guard var page = AgentPage(app:app.name,snapshot:raw,preview:isFare) else {
+            return raw
+        }
+        var unstable = 0
+        var beforeDispatch:AgentPage?
+        // Map animations routinely outlast a normal page transition.
+        // Retry observation only. Never dispatch against a moving target.
+        let frameBudget = isFare ? 10 : 4
+        for _ in 0..<(planner.limit + frameBudget) {
+            let raw = try await readPage()
+            guard var page = AgentPage(app:app.name,snapshot:raw,preview:isFare,withImage:visual) else {
+                // An unsupported layout is local to this preview. The caller
+                // must return to our app before checking another provider.
+                // Foreground loss, prompts and uncertain dispatch still stop.
+                if isFare, raw["error"] as? String == "unsupported" {
+                    result.trace.append("unsupported preview")
+                    break
+                }
                 throw LiveIssue("I couldn’t safely read the visible screen in " + app.name + ".")
             }
             #if DEBUG
@@ -1022,17 +1159,18 @@ final class LiveAgent: ObservableObject {
                 if page == prior { planner.record(.noEffect) }
                 beforeDispatch = nil
             }
+            let observation = ScreenObservation(id:UUID(),task:activeID,bundle:app.bundle,capturedAt:.now,hasImage:visual)
             result.locationPicker = raw["locationPicker"] as? Bool == true
             let engine:any ChatInference
             if visual {
                 guard activeEngine == .sol, shareScreens else { throw CancellationError() }
                 guard let frame = await offMain({ reader.fullScreen(app.bundle) }) else {
                     unstable += 1
-                    if unstable >= 4 { result.trace.append("unstable frame"); break }
+                    if unstable >= frameBudget { result.trace.append("unstable frame"); break }
                     try await Task.sleep(for:.milliseconds(450))
                     continue
                 }
-                engine = SolScreen(image:frame,preview:isFare)
+                engine = SolScreen(image:frame,priorChooser:planner.priorChooser(for:observation))
             } else if !isFare {
                 engine = SolRunner.shared
             } else {
@@ -1043,10 +1181,18 @@ final class LiveAgent: ObservableObject {
             progress("Checking " + app.name + "…",code:app.name + " preview " + result.trace.joined(separator:" "))
             let step:AgentStep
             do {
-                step = try await planner.decide(page,using:engine)
+                step = try await planner.decide(page,using:engine,observation:observation)
+            } catch let issue as LiveIssue where issue == .solConnection && !retriedObservation {
+                // No proposal reached the driver. Reobserve once without
+                // resending any input from the previous iteration.
+                retriedObservation = true
+                try check()
+                try await Task.sleep(for:.milliseconds(650))
+                continue
             } catch {
                 try check()
                 guard isFare else { throw error }
+                result.modelUnavailable = true
                 result.trace.append("model unavailable")
                 break
             }
@@ -1093,7 +1239,7 @@ final class LiveAgent: ObservableObject {
                 let fresh = await offMain { reader.readIndexed(app.bundle) }
                 try check()
                 guard (raw as NSDictionary).isEqual(to:fresh) else { planner.record(.stale); continue }
-                planner.didCapture(page,citing:ids)
+                planner.didCapture(page,citing:ids,observation:observation)
                 record("Rechecked supporting evidence in " + app.name)
                 continue
             case .wait:
@@ -1148,7 +1294,7 @@ final class LiveAgent: ObservableObject {
                     throw UncertainInput(app:app.name)
                 }
                 beforeDispatch = page
-                planner.didSend(page.rows[index])
+                planner.didSend(page.rows[index],on:page,at:observation,image:(engine as? SolScreen)?.image)
                 sentValues.formUnion(planner.consumed)
                 switch kind {
                 case "scrollDown": record("Scrolled down")
@@ -1169,11 +1315,40 @@ final class LiveAgent: ObservableObject {
                 }
                 try await Task.sleep(for:.milliseconds(kind == "type" || kind == "back" ? 1700 : 900))
             case .finish(let ids):
-                let fresh = await offMain { reader.readIndexed(app.bundle) }
+                let fresh = try await readPage()
                 try check()
                 if let route, let preview, let price = planner.fare {
                     guard let second = AgentPage(app:app.name,snapshot:fresh,preview:true) else {
                         throw LiveIssue("I couldn’t recheck the foreground screen.")
+                    }
+                    if request != nil {
+                        // Visual-only prices can refresh while Sol is reading a
+                        // cached screen. A changed amount invalidates the read.
+                        // OCR never selects a fare or promotes an observation.
+                        var changed = false
+                        if let visual = engine as? SolScreen, planner.quoteClaim?.region.isEmpty == false,
+                           !ids.contains(where:{ IntentGate.containsWord(price,in:page.rows[$0].text) }) {
+                            changed = await offMain {
+                                guard let current = reader.fullScreen(app.bundle) else { return true }
+                                return Self.priceDisappeared(price,from:visual.image,to:current)
+                            }
+                            try check()
+                        }
+                        if !changed, let claim = planner.quoteClaim,
+                           let quote = FareRow.assess(claim,amount:price,provider:preview,route:route,
+                                                     catalog:catalog,task:activeID,observation:observation,
+                                                     page:page,fresh:second,citing:ids,now:.now,supporting:planner.supporting) {
+                            result.quote = quote
+                        } else if !recheckedQuote {
+                            recheckedQuote = true
+                            planner.record(.stale,reason:"Reinspect the fare. Cite the current product, price and ordered stops or identify uncertainty.")
+                            record("Rechecking changed or incomplete evidence in " + app.name)
+                            continue
+                        } else {
+                            result.quote = FareRow(provider:preview,amount:nil,verified:false,
+                                                   note:"Couldn’t confirm the current fare and stops",observed:observation.capturedAt)
+                        }
+                        return result
                     }
                     result.amount = price
                     result.trace.append(visual ? "visual fare" : "text fare")
@@ -1186,16 +1361,13 @@ final class LiveAgent: ObservableObject {
                         result.trace.append("shared evidence")
                     }
                 } else {
-                    guard !isFare, let current = AgentPage(app:app.name,snapshot:fresh) else { throw IntentGate.unsupported }
+                    guard !isFare, let current = AgentPage(app:app.name,snapshot:fresh,withImage:visual) else { throw IntentGate.unsupported }
                     if (raw as NSDictionary).isEqual(to:fresh) {
                         result.excerpts = ids.map { page.rows[$0].text }
-                        guard scope.constraints.allSatisfy({ constraint in
-                            result.excerpts.contains { IntentGate.containsWord(constraint,in:$0) }
-                        }) else {
-                            planner.record(.blocked,reason:"The cited evidence must include " + scope.constraints.joined(separator:", "))
-                            continue
+                        if let fact = planner.visualFact, fact.observation == observation {
+                            result.excerpts = [fact.subject + " · " + fact.value]
                         }
-                        result.observation = planner.observation(current,citing:ids)
+                        result.observation = planner.observation(current,citing:ids,observation:observation)
                     } else if provider == .clock, let before = ClockCountdown(page), let after = ClockCountdown(current),
                               before.seconds > after.seconds, before.seconds - after.seconds < 35,
                               ids.contains(where:{ page.rows[$0].text == before.excerpt }) {
@@ -1214,7 +1386,7 @@ final class LiveAgent: ObservableObject {
                     throw Clarification(pending:PendingQuestion(goal:scope.goal,question:question,app:app,
                                                                 consumed:scope.priorInputs.union(planner.consumed),approved:policy?.sources ?? [],
                                                                 search:planner.lastSearch,captured:planner.captured,
-                                                                criteria:policy?.criteria ?? [],constraints:scope.constraints))
+                                                                criteria:policy?.criteria ?? []))
                 }
                 result.trace.append(planner.rejected ? "rejected" : step == .stop ? "stop" : "ask")
                 return result
@@ -1237,13 +1409,24 @@ final class LiveAgent: ObservableObject {
             visual = try screenSharing()
         }
         try await withSession { reader in
-            reader.pickupLabels = catalog?.entries.map(\.label) ?? []
             try await inspectApps(apps,place:place,route:route,catalog:catalog,reader:reader,visual:visual)
         }
         #endif
     }
 
     #if !targetEnvironment(simulator)
+    nonisolated private static func priceDisappeared(_ price:String,from first:Data,to second:Data) -> Bool {
+        func amounts(_ image:Data) -> Set<String> {
+            let request = VNRecognizeTextRequest()
+            request.usesLanguageCorrection = false
+            guard (try? VNImageRequestHandler(data:image,options:[:]).perform([request])) != nil else { return [] }
+            let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            return Set(lines.flatMap { $0.matches(of:#/[$][0-9]{1,4}[.][0-9]{2}/#).map { String($0.output) } })
+        }
+        let latest = amounts(second)
+        return !latest.contains(price) && amounts(first).contains(price)
+    }
+
     private func navigateTabs(goal:String,engine:any ChatInference) async throws -> (label:String,recovered:Bool,visual:Bool) {
         var move = TabNavigation(goal:goal)
         let bundle = PhoneApp.clock.bundle
@@ -1407,7 +1590,6 @@ extension LiveAgent {
         guard !reader.cancelled, UIApplication.shared.applicationState == .active else { throw LiveIssue("ios-use lost focus before launch.") }
         var pages = [Observation]()
         var last = ""
-        var samples = [FareSample]()
         var codes = [String]()
         // Start with apps needing interactive search so prefills stay fresh.
         let order = try guided ? apps.sorted { lhs,rhs in
@@ -1417,7 +1599,8 @@ extension LiveAgent {
             try Task.checkCancellation()
             guard allowed.contains(app), !reader.cancelled else { throw CancellationError() }
             progress("Opening " + app.rawValue + "…",code:"opening " + app.rawValue)
-            if !readExisting, let url = try route?.prefill(app) {
+            let link = readExisting ? nil : try route?.prefill(app)
+            if let url = link {
                 guard expires > Date(), allowed.contains(.maps),
                       UIApplication.shared.applicationState == .active else { throw LiveIssue("The route expired.") }
                 try Task.checkCancellation()
@@ -1440,7 +1623,10 @@ extension LiveAgent {
             }
             record("Opened " + app.rawValue + ".")
             progress("Checking the screen…", code:"observing " + app.rawValue)
-            try await Task.sleep(for:.milliseconds(route == nil ? 1100 : 2000))
+            // A live-origin link can briefly display the previous route
+            // before the provider obtains its own location fix.
+            let currentLink = link != nil && (route?.usesCurrentPickup == true || route?.pickup.shortTitle != nil || route?.pickup.entrance != nil)
+            try await Task.sleep(for:.milliseconds(currentLink ? 3800 : route == nil ? 1100 : 2000))
             if place == nil && route == nil && !readExisting && !app.ride {
                 var previous: Observation?
                 var stable: Observation?
@@ -1471,12 +1657,28 @@ extension LiveAgent {
             }
             var preview:NavigationResult?
             if guided, let route {
+                let pickupGoal = route.usesCurrentPickup ? """
+                The phone located the user at \(route.pickup.name). In the editor leave the current pickup alone.
+                The fare screen can display the actual pickup as a venue, a mapped alias at the same address,
+                or Current location. Any of these identifies the origin. Use the matching name from quoteRequest
+                in quote.pickup. No particular wording or setting is required. Reject a different location.
+                """ : "Pickup: " + route.pickup.name + ", " + route.pickup.address + "."
                 let goal = """
-                Preview the current \(app.fareTitle) estimate. Pickup: \(route.pickup.name), \(route.pickup.address).
+                Preview the current \(app.fareTitle) estimate. \(pickupGoal)
                 Destination: \(route.dropoff.name), \(route.dropoff.address). Search only for those two places.
+                \(route.dropoff.confirmedStreet.map { "Maps confirmed the exact destination pin at " + $0 + ". A matching numbered address identifies this destination even if the app omits its name. Use the requested destination name in quote.dropoff." } ?? "")
+                Maps also reports this end of the site's address range: \(route.dropoff.nearbyVenueStreet ?? "none").
+                For search suggestions only select the requested place. A separate store, café or other
+                facility sharing the address is a different place.
+                In the final itinerary, identify the actual landmarks in order. A provider may add or omit
+                the category of a place. If the names identify both landmarks, missing street addresses
+                alone do not make the trip uncertain. Keep the canonical quoteRequest names in the claim.
+                Maps pickup category: \(route.pickup.category ?? "unknown"). Maps destination category: \(route.dropoff.category ?? "unknown").
                 Same-building pickup names checked in Maps: \(catalog?.entries.map(\.label).joined(separator:", ") ?? "").
+                \(route.pickup.entrance.map { "The requested shorter pickup title is " + $0.title + ". Maps also places this venue on " + ($0.nearbyStreet ?? "its listed street") + ". An entrance or intersection can represent the same venue when the exact title matches. Check the final itinerary." } ?? "")
                 """
-                let scope = GeneralRequest(app:InstalledApp(name:app.rawValue,bundle:app.bundle),goal:goal)
+                let constraints = activeEngine == .sol ? "\nOriginal request for trip constraints: " + question : ""
+                let scope = GeneralRequest(app:InstalledApp(name:app.rawValue,bundle:app.bundle),goal:goal + constraints)
                 do {
                     preview = try await navigate(scope,reader:reader,visual:visual,preview:app,route:route,catalog:catalog)
                 } catch {
@@ -1489,13 +1691,17 @@ extension LiveAgent {
             let checkRoute = route != nil
             let name = route?.pickup.name ?? place?.name ?? ""
             let query = route?.dropoff.name ?? searchTerm
-            while feedback.result == .wait {
+            // Sol already saw the full observation and the driver rechecked
+            // the foreground. Only offline or unavailable engines need the
+            // independent fallback reader.
+            let semantic = guided && activeEngine == .sol && preview?.modelUnavailable == false
+            while !semantic && feedback.result == .wait {
                 try Task.checkCancellation()
                 guard !reader.cancelled else { throw CancellationError() }
                 record("Read " + app.rawValue + " • observation " + String(feedback.attempts + 1))
                 last = await offMain { reader.observe(app.bundle,name:name,query:query) }
                 try Task.checkCancellation()
-                if feedback.accept(last,confirmingPlace:place != nil,checkingRoute:checkRoute,visualFallback:app == .lyft) == .wait {
+                if feedback.accept(last,confirmingPlace:place != nil,checkingRoute:checkRoute,stopOnEmpty:checkRoute) == .wait {
                     try await Task.sleep(for:.milliseconds(checkRoute ? 560 : 450))
                 }
             }
@@ -1505,78 +1711,31 @@ extension LiveAgent {
                 report(message,code:codes.joined(separator:" / ") + " stopped " + app.rawValue + " " + last,outcome:.unverified,source:app.rawValue)
                 return
             }
-            if checkRoute {
-                var reading = RideReading(last,feedback:feedback)
-                var site: PickupCatalog.Match?
-                codes.append(app.rawValue + " " + reading.category)
-                var visualDestination = false
-                var visualAmount: String?
-                if let evidence = preview?.evidence, !reading.matched, reading.amount == nil || reading.amount == evidence.reading.amount {
-                    reading = evidence.reading
-                    site = evidence.site
-                }
-                if !reading.matched && (diagnostic || app == .lyft) {
-                    progress("Checking the visible route locally…",code:codes.joined(separator:" / ") + " vision start")
-                    var previous: String?
-                    for index in 0..<(app == .lyft ? 4 : 1) {
-                        if index > 0 {
-                            try await Task.sleep(for:.milliseconds(360))
-                            record("Recheck visible route and standard fare • frame " + String(index+1))
-                        }
-                        try Task.checkCancellation()
-                        guard !reader.cancelled else { throw CancellationError() }
-                        let frame = await offMain { reader.visualCheck(app.bundle,pickup:name,dropoff:query) }
-                        let parts = frame.components(separatedBy:"|")
-                        if index == 0 { codes.append(parts[0].replacingOccurrences(of:"[.]site[0-9]+$",with:".site",options:.regularExpression)) }
-                        if ["noImage","visionUnavailable"].contains(frame) { break }
-                        guard frame.hasPrefix("vision.") else {
-                            progress("Stopped at an unexpected screen.",code:codes.joined(separator:" / "))
-                            return
-                        }
-                        defer { previous = frame }
-                        guard app == .lyft, parts.count == 2, previous == frame else { continue }
-                        visualAmount = parts[1]
-                        visualDestination = parts[0].split(separator:".").dropFirst(2).first == "1"
-                        if !codes.contains("stable visual price") { codes.append("stable visual price") }
-                        if let route, let previous, let match = RideReading.lyftHeader(previous,frame,route:route,catalog:catalog) {
-                            reading = match.reading
-                            site = match.site
-                            if let site {
-                                record("Maps matched " + site.name + " at the same building address as " + route.pickup.name + ".")
-                            } else {record("The visible route and price agreed twice")}
-                            codes.append(site != nil ? "verified building" : "verified header")
-                            break
-                        }
-                        if index == 3 {
-                            codes.append(catalog == nil ? "no place lookup" : catalog?.entries.isEmpty == true ? "no places" : "header unmatched")
-                            record("The standard price agreed twice. Route unverified.")
-                        }
+            if route != nil {
+                let row:FareRow
+                if semantic {
+                    row = preview?.quote ?? FareRow(provider:app,amount:nil,verified:false,
+                        note:preview?.locationPicker == true ? "Stopped at pickup selection" : "No clear fare for these stops",observed:.now)
+                    let label = row.verified ? "Corroborated the fare and stops" :
+                        row.isObservation ? "Read the fare and stops from the screen" : row.note
+                    record(app.rawValue + " • " + label)
+                    codes.append(app.rawValue + (row.verified ? " corroborated" : row.isObservation ? " observed" : " uncertain"))
+                } else {
+                    var reading = RideReading(last,feedback:feedback)
+                    if let evidence = preview?.evidence, !reading.matched,
+                       reading.amount == nil || reading.amount == evidence.reading.amount {
+                        reading = evidence.reading
                     }
-                }
-                if let route {
-                    samples.append(FareSample(provider:app,reading:reading,route:route,time:ProcessInfo.processInfo.systemUptime))
-                }
-                let amount = reading.amount ?? visualAmount
-                let verified = reading.matched && amount != nil
-                let note: String
-                if verified, let site { note = site.name + " · same address, ~" + String(site.meters) + " m from pin" }
-                else if verified { note = app.singleProduct ? "Landmarks verified · may include walking" : "Both stops verified" }
-                else if amount != nil {
-                    if reading.category.contains(".originRole.") { note = "Destination unverified" }
-                    else if app == .lyft && visualDestination { note = "Pickup unverified" }
-                    else { note = "Route unverified" }
-                } else if app == .waymo {
-                    note = preview?.locationPicker == true ? "Stopped at pickup selection" : "No matching itinerary price"
-                } else { note = "No stable standard fare" }
-                var row = FareRow(provider:app,amount:amount,verified:verified,note:note,observed:.now)
-                if let price = preview?.amount {
-                    row = row.checked(against:price)
-                    if !row.verified { samples.removeAll { $0.provider == app } }
-                    record(app.rawValue + (row.verified ? " • Model and phone prices agree" : " • Couldn’t verify the screen price"))
-                    codes.append(row.verified ? "model match" : "model unverified")
-                } else if guided {
-                    record(app.rawValue + " • No model fare. Used only local evidence.")
-                    codes.append("local only")
+                    codes.append(app.rawValue + " " + reading.category)
+                    let verified = reading.matched && reading.amount != nil
+                    var note = verified ? "Both stops verified" : "No confirmed fare for these stops"
+                    if verified && app.singleProduct { note = "Landmarks verified · may include walking" }
+                    if verified, let site = preview?.evidence?.site {
+                        note = site.name + " · same address, about " + String(site.meters) + " m away"
+                    }
+                    let local = FareRow(provider:app,amount:reading.amount,verified:verified,note:note,observed:.now)
+                    row = preview?.amount.map { local.checked(against:$0) } ?? local
+                    record(app.rawValue + " • " + row.note)
                 }
                 fareRows.append(row)
                 try Task.checkCancellation()
@@ -1607,11 +1766,13 @@ extension LiveAgent {
             }
             steps.append(app.rawValue + " • " + evidence)
         }
-        if route != nil {
+        if let route {
             await closeSession(reader)
             fareRows.sort { (apps.firstIndex(of:$0.provider) ?? apps.count) < (apps.firstIndex(of:$1.provider) ?? apps.count) }
             record("Check matching stops, standard fare and observation time")
-            let now = ProcessInfo.processInfo.systemUptime
+            let checkedAt = Date.now
+            let now = checkedAt.timeIntervalSinceReferenceDate
+            let samples = FareSample.samples(fareRows,task:activeID,route:route,now:checkedAt)
             let comparison = FareSample.comparison(samples, for: apps, now: now)
             let summary: String
             if let comparison {
@@ -1623,15 +1784,14 @@ extension LiveAgent {
             } else if let pair = FareSample.pairSummary(samples,for:apps,now:now) {
                 summary = pair
             } else if apps.count == 1 {
-                answered = samples.first?.reading.matched == true && samples.first?.reading.amount != nil
-                summary = answered ? "Verified route estimate." : "I couldn’t verify both stops and a stable fare."
+                answered = samples.count == 1
+                summary = answered ? "Route estimate from the app." : "I couldn’t confirm the fare for both stops."
             } else {
                 let found = fareRows.filter { $0.amount != nil }.count
-                let count = fareRows.filter(\.verified).count
-                summary = "Found " + String(found) + " of " + String(apps.count) + " estimates. " + String(count) + " verified. Too little evidence to name the cheapest."
+                summary = "Found " + String(found) + " of " + String(apps.count) + " estimates. Too little comparable evidence to name the cheapest."
             }
             let outcome = comparison != nil ? "all compared" : "no overall ranking"
-            phoneResult = .fares(fareRows,summary:summary,complete:answered,route:route)
+            phoneResult = .fares(fareRows,summary:summary,complete:answered,route:route,now:checkedAt,task:activeID)
             progress(summary + " No ride booked.",code:"results " + codes.joined(separator:" / ") + " / " + outcome)
             return
         }
@@ -1828,13 +1988,15 @@ extension LiveAgent {
         }
     }
 
-    func contractTest() {
+    func contractTest(policies:Bool = false) {
         guard !busy else { return }
         diagnostic = true
         request = "Check Sol response formats"
         perform {
             self.progress("Checking response formats…",code:"Contract check starting")
-            let summary = try await SolRunner.shared.checkContracts()
+            let summary:String
+            if policies { summary = try await checkSolPolicies(using:SolRunner.shared) }
+            else { summary = try await SolRunner.shared.checkContracts() }
             self.progress(summary,code:summary)
         }
     }

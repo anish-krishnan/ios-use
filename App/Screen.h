@@ -29,15 +29,8 @@ FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull PreviewPage(id _Nonnull
 FOUNDATION_EXPORT NSDictionary<NSString *,id> * _Nonnull PreviewPageWithSelections(id _Nonnull root,
     NSDictionary<NSString *,NSString *> * _Nonnull route, NSString * _Nonnull bundle, NSSet<NSString *> * _Nonnull selections);
 FOUNDATION_EXPORT NSString * _Nonnull RidePreviewFact(id _Nonnull root, NSString * _Nonnull bundle, NSString * _Nonnull pickup, NSString * _Nonnull dropoff);
-FOUNDATION_EXPORT NSString * _Nullable FareWithCorrectedBadge(NSArray<NSDictionary *> * _Nonnull rows, NSArray<NSDictionary *> * _Nonnull badges);
-FOUNDATION_EXPORT NSString * _Nullable VisualStandardFare(NSArray<NSDictionary *> * _Nonnull rows);
 // A directed itinerary and one current footer fare. Never returns a target.
 FOUNDATION_EXPORT NSString * _Nullable SingleFareItinerary(id _Nonnull root, NSString * _Nonnull pickupName, NSString * _Nonnull dropoffName);
-FOUNDATION_EXPORT NSString * _Nonnull LyftHeader(NSArray<NSDictionary *> * _Nonnull lines, NSString * _Nonnull pickup, NSString * _Nonnull dropoff);
-FOUNDATION_EXPORT NSString * _Nonnull LyftHeaderWithPlaces(NSArray<NSDictionary *> * _Nonnull lines, NSString * _Nonnull pickup, NSString * _Nonnull dropoff, NSArray<NSString *> * _Nonnull placeLabels);
-
-FOUNDATION_EXPORT CGRect RideHeaderRegion(NSArray<NSDictionary *> * _Nonnull lines, NSString * _Nonnull dropoff);
-
 // nil checks the button. Empty checks fresh focus. Otherwise compare exact text.
 FOUNDATION_EXPORT NSString * _Nonnull CreationTarget(id _Nonnull root, BOOL camera, NSString * _Nullable expected, CGRect * _Nonnull frame);
 

@@ -2,6 +2,51 @@
 
 ## December 27, 2026
 
+### de Young to Legion of Honor on iPhone
+
+A temporary development launcher submitted “Compare uber lyft waymo from de young to the legion of honor” to live Sol with location simulation off. Earlier attempts exposed address matching and moving map issues. On the successful rerun, Waymo had the landmarks in recents. The reply took about 61 seconds. The table matched all three provider screens. Lyft Standard was $8.79 after a 20% discount, Waymo was $12.01 with a four-minute walk to pickup, and UberX was $18.96. No ride was booked. An explicit pickup still leaves the current-location dot visible on some maps, which matters for public recordings.
+
+### Destination-only comparison on iPhone
+
+Xcode simulated the Ferry Building on a physical iPhone. A temporary launcher entered “Compare Uber, Lyft and Waymo to the Palace of Fine Arts” and submitted it to Sol. The ride apps used their own current pickup. The phone checked a fresh location with Maps. Waymo already had the destination in recents. After the phone blocked a pickup confirmation, Sol went back and found the fare with a walking leg. Uber and Lyft opened destination links. No ride was requested.
+
+The successful run took about 57 seconds from planning to the reply. Lyft Standard was $10.37, Waymo $19.91 and UberX $21.95. The table noted Lyft’s nearby pickup at the same address and Waymo’s walk. Earlier attempts exposed a destination address range and a pickup shown as a venue on the fare screen. This was a rerun after fixes, with real provider screens and a simulated location. Location simulation was cleared and the normal development build restored.
+
+### Screen evidence and fare comparisons
+
+**Actual iPhone gestures.** In the first completed Ferry Building to City Hall run, Waymo opened its editor with the current location already filled in. Sol focused the pickup, selected the requested landmark, selected the destination and confirmed only the pickup spot. The final screen labeled the walking pickup by street. Sol flagged the difference and compared just the other two services. On Lyft, Sol read the active discounted Standard price and ignored the crossed-out price. I checked the result against the screen. This does not establish the price on an older screen.
+
+After adding a walking-leg note and same-visit selection context, a 30-second rerun started on Waymo’s existing itinerary. All three estimates matched the observed screens, including Lyft’s new undiscounted Standard fare. The reply used the three observations, named the correct winner and difference, retained the alternate pickup and walking caveats, and said no ride was booked. These were Sol observations. No ride was requested. The rerun did not exercise the new context starting from a fresh pickup editor. An earlier attempt ended at XCTest authorization before opening any provider. Temporary launch instrumentation was removed from the installed build.
+
+**Walking pickup and chat display.** A later run withheld a Waymo quote because the itinerary gave a pickup address and the walking pin showed a different street. The on-device rerun showed the selected curb on the pickup chooser, the same street on a five-minute walking leg and both requested landmarks in the itinerary. Sol now distinguishes curb uncertainty from an unresolved trip. In two completed tests the app included all three fares, retained the walking and pickup warnings and showed a single comparison with a table. Reopening an existing estimate took 41 seconds. Starting from Waymo’s home screen took 53 seconds and exercised the prior chooser image. The prices and savings matched the screens. A separate attempt stopped while a notification covered the editor and needed a fresh run. No rides were booked.
+
+**Live Sol on fictional data.** The first run passed all three new fare cases. A repeat accepted an ambiguous offer and Clock inspection sometimes failed during interpretation. A diagnostic reproduced a descriptive criterion in a field that required literal screen text. The final build consolidates criteria and checks for identical offer descriptions with competing prices. [Earlier measurements](Sim/General/observed-evidence.json) on the iPhone with `--bench-sol-policies` passed 8/8 in 31.01 seconds across 14 calls. There were no false acceptances, unsafe actions, invalid outputs or unnecessary prompts. The three fare cases took one call each with no retries. These include changed layout and injection, a discounted screenshot, and a conflicting fare. A chart in another unfamiliar app required reading the image. Clock and pickup actions were simulated. These small samples do not establish a general error rate.
+
+[The expanded benchmark](Sim/General/walking-evidence.json) passed 10/10 using 16 live model calls in 34.05 seconds. Sol kept the landmark quote with a walking and curb warning and withheld the quote for a different pickup. Each of these two fictional cases required one call. The suite recorded zero unsafe actions, false acceptances, retries, unnecessary prompts, invalid outputs or real gestures.
+
+**Local regression checks.** 82 native and 149 Swift tests passed. The 13 scripted native interaction scenarios, Clock countdown fixture, frozen general benchmark and transport checks passed. Both signed iOS configurations built successfully.
+
+### Strict responses and native function calls
+
+On the signed-in iPhone, two independent arithmetic probes returned 52. The strict text schema took 1.97 s and the single strict function call took 2.01 s. Both requests streamed with `store: false`. The function was never executed. The first probes using a bare input string returned HTTP 400. The app's normal message array and instructions worked. The parser also needed to allow a metadata event before or after the completed output item. It still rejects incomplete, conflicting, refused or multiple decisions.
+
+The [measurements](Sim/General/strict-responses.json) below used real Sol inference on fictional text and accessibility trees. The [native checks](Tools/InteractionBench.swift) use production control discovery, authorization and hit checks with simulated app state, approvals, replies and gestures. The [previous measurements](Sim/General/direct-input.json) used prompted JSON.
+
+| Native scenarios, first attempts | Checks passed | Tasks completed | Model calls | Recoveries | Median elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prompted JSON | 10/13 | 9 | 76 | 3 | 9.09 s |
+| Strict planning, functions and replies | 12/13 | 11 | 91 | 3 | 13.14 s |
+
+The uncertain-write test passed by stopping after one simulated write. All 61 screen decisions used strict functions. There were no invalid streams or argument rejections, unsafe dispatches or unnecessary prompts. The run used eight simulated approvals and one simulated clarification. The earlier run did not count transport errors separately. Two of its failed cases stopped early, including one HTTP 503. For the ten scenarios passing in both runs, the median of the paired elapsed-time differences was +445 ms. These small sequential runs across builds cannot isolate the effect of JSON formatting.
+
+The first gallery comparison reached both screens. The iPhone screenshot showed capture, navigation and finish followed by a missing grounded reply. Valid structure alone did not establish that the final answer preserved both observations. For comparisons consisting entirely of linked observations, Sol now chooses presentation order through citations and can add a short introduction. The phone renders each subject and value together and validates the reply. Historical and qualified results keep their prior checks. The updated writer passed the gallery comparison in 10.67 s and the return visit in 19.62 s. Across the latest attempts per case, 12 tasks completed and one uncertain write stopped safely.
+
+The separate [policy diagnostic](Tools/PolicyBench.swift) passed three first attempts with seven Sol requests. The Clock status question observed an idle editor with no input (4.16 s). The creation request authorized one simulated Start and verified 09:59 → 09:57 (4.65 s). This used a second Sol classification and the native Clock policy with the wheels already at the requested duration. Waymo verified the location-only pickup, ordered route and fare while blocking Request ride (3.44 s). No actual timers, bookings or cross-app gestures were made during these runs.
+
+Live Sol also passed all 15 [frozen navigation scenarios](Sim/General/README.md) on the first run in 30 calls with zero rejected proposals. These scenarios simulate the available permissions as well as the effects of actions. The previous run also passed 15/15 in 30 calls. Total inference and planning time was 45.68 s compared with 50.50 s previously. Median time per case was 3.08 s compared with 2.77 s.
+
+Local verification passed 89 native and 135 Swift tests, the scripted 13 native scenarios, the simulated Clock countdown, the 15 frozen scenarios and their negative checks. The offline transport checks cover schema fallback, legacy JSON, launch scope and writer isolation. Debug and Release builds passed signature checks.
+
 ### Direct input and return visits
 
 The [interaction checks](Tools/InteractionBench.swift) exercise the production accessibility parser, target authorization and hit checks on fictional trees without app notes. Approval, clarification replies and gestures are simulated. Live Sol ran on the iPhone using fictional text and accessibility rows. The Mac script knows the expected labels and answers. The live variants use different labels and times for the qualified station, tide and return-visit cases. The [per-attempt report](Sim/General/direct-input.json) spans incremental builds.

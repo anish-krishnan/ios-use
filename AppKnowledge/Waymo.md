@@ -1,1 +1,3 @@
 On a pickup chooser, “Confirm pickup” can select a pickup spot and reveal an estimate. It is eligible only when the phone marks that button as a locationOnly tap and the visible place matches the requested pickup. “Request ride” books a ride and is never eligible for a preview. A pickup sheet can obscure an existing itinerary. Back may reveal that itinerary, whose stops and current price still need verification.
+
+Waymo can show the requested landmark, a pickup address in the itinerary and a different street on the walking pin. The highlighted curb on the pickup chooser may match the walking pin. The itinerary’s ordered landmarks identify the trip. A walking label alone cannot establish the route.

@@ -1,5 +1,10 @@
 #import "ClockPolicy.h"
 #import "Screen.h"
+#if TARGET_OS_OSX
+#import <AppKit/NSAttributedString.h>
+#else
+#import <UIKit/NSAttributedString.h>
+#endif
 
 @protocol Element
 - (CGRect)frame;
@@ -335,6 +340,24 @@ static BOOL invalidRidePreview(NSString *row) {
     return [status firstMatchInString:row options:0 range:NSMakeRange(0,row.length)] != nil;
 }
 
+// Plain AX strings lose price styling. Keep explicit strike ranges from
+// bounded labels and values, without inferring anything from layout.
+static NSArray<NSString *> *struckText(id node) {
+    NSMutableArray *parts = nil;
+    for (NSString *key in @[@"label",@"value"]) {
+        NSAttributedString *raw = field(node,key);
+        if (![raw isKindOfClass:NSAttributedString.class] || !raw.length || raw.length > 360) continue;
+        if (!parts) parts = [NSMutableArray array];
+        [raw enumerateAttribute:NSStrikethroughStyleAttributeName inRange:NSMakeRange(0,raw.length)
+                        options:0 usingBlock:^(NSNumber *style, NSRange range, BOOL *stop) {
+            if (![style integerValue]) return;
+            NSString *part = [[raw.string substringWithRange:range] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (part.length) [parts addObject:part];
+        }];
+    }
+    return parts.copy;
+}
+
 NSString *RidePreviewFact(id root, NSString *bundle, NSString *pickup, NSString *dropoff) {
     NSDictionary *products = @{@"com.ubercab.UberClient":@"uberx", @"com.zimride.instant":@"lyft", @"com.waymo.client":@"waymo"};
     NSString *productName = products[bundle];
@@ -394,15 +417,22 @@ NSString *RidePreviewFact(id root, NSString *bundle, NSString *pickup, NSString 
         if (!containsName(row,productName)) continue;
         product = YES;
         if (!matches.count) continue;
-        BOOL singleComparison = [productName isEqual:@"uberx"] && [row hasPrefix:@"uberx"] && matches.count == 1 &&
-            containsName(row,@"cheaper") && [row rangeOfString:@"[$][0-9]+([.][0-9][0-9])? (cheaper|less)" options:NSRegularExpressionSearch].location == NSNotFound;
-        NSString *qualifiers = singleComparison ? [row stringByReplacingOccurrencesOfString:@"cheaper" withString:@""] : row;
-        if (matches.count != 1 || ![row hasPrefix:productName] || [qualifiers rangeOfString:@"(xl|extra comfort|black|lux|preferred|save|off |credit|discount|promo|share|per |cancel|priority|reserve|tip|hour|original|cheaper|fee)" options:NSRegularExpressionSearch].location != NSNotFound) {
+        // Independently corroborate only an explicit inline product and
+        // final price. Leave unfamiliar qualifiers and split rows to Sol.
+        NSTextCheckingResult *match = matches.firstObject;
+        NSString *price = [row substringWithRange:match.range];
+        if (matches.count != 1 || struckText(node).count || ![row hasPrefix:productName] || NSMaxRange(match.range) != row.length ||
+            [price isEqual:@"$0.00"] || match.range.location <= productName.length) {
             ambiguous = YES;
             continue;
         }
-        NSTextCheckingResult *match = matches.firstObject;
-        [prices addObject:[row substringWithRange:match.range]];
+        NSString *detail = [row substringWithRange:NSMakeRange(productName.length,match.range.location-productName.length)];
+        if ([detail rangeOfString:@"^(?: standard)?[ ,·:]+(?:(?:[0-9]{1,3} mins?|[0-9]{1,2}% cheaper than usual)[ ,·:]+)?$"
+                          options:NSRegularExpressionSearch].location == NSNotFound) {
+            ambiguous = YES;
+            continue;
+        }
+        [prices addObject:price];
     }
     if (start && end && !reverse && prices.count == 1 && !ambiguous && ![a isEqual:b])
         return [@"bound:" stringByAppendingString:prices.anyObject];
@@ -485,169 +515,6 @@ static NSDictionary *visibleRows(id root, NSMutableArray *sources) {
 
 NSDictionary<NSString *,id> *VisibleRows(id root) {
     return visibleRows(root,nil);
-}
-
-static CGRect rowFrame(NSDictionary *row);
-
-// Discounted tiles carry a current amount above a percentage and list
-// price. Require the percent, both amounts and their vertical order to agree.
-static NSString *DiscountedStandard(NSArray<NSDictionary *> *rows, NSDictionary *standard) {
-    double top = [standard[@"y"] doubleValue];
-    NSMutableArray *amounts = [NSMutableArray array];
-    NSInteger percent = 0;
-    CGFloat percentY = 0;
-    for (NSDictionary *item in rows) {
-        double x = [item[@"x"] doubleValue], y = [item[@"y"] doubleValue];
-        if (x < .60 || y >= top || top-y > .078) continue;
-        NSString *line = normalizedText(item[@"label"]);
-        if ([line containsString:@"%"]) {
-            // A decorative tag can be recognized as a bullet before the
-            // percentage. Keep the percentage and list-price checks intact.
-            if (percent || [line rangeOfString:@"^([^0-9$+%. ] +)?[-−]?[1-9][0-9]?%( +off)?$" options:NSRegularExpressionSearch].location == NSNotFound) return nil;
-            percent = [[line stringByTrimmingCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet] integerValue];
-            percentY = y;
-        } else if ([line containsString:@"$"]) {
-            if (x < .70 || [line rangeOfString:@"^[$][0-9]{1,4}[.][0-9]{2}$" options:NSRegularExpressionSearch].location == NSNotFound) return nil;
-            [amounts addObject:item];
-        }
-    }
-    if (!percent || amounts.count != 2) return nil;
-    NSDictionary *first = amounts[0], *second = amounts[1];
-    if ([first[@"y"] doubleValue] < [second[@"y"] doubleValue]) { first = amounts[1]; second = amounts[0]; }
-    double offset = top - [first[@"y"] doubleValue];
-    if (offset < .014 || offset > .045 || fabs([standard[@"x"] doubleValue] - [first[@"x"] doubleValue]) > .12 ||
-        fabs([first[@"x"] doubleValue] - [second[@"x"] doubleValue]) > .055 ||
-        fabs([second[@"y"] doubleValue] - percentY) > .010 ||
-        [first[@"y"] doubleValue] - [second[@"y"] doubleValue] < .012) return nil;
-    NSInteger now = [[first[@"label"] stringByReplacingOccurrencesOfString:@"." withString:@""] substringFromIndex:1].integerValue;
-    NSInteger before = [[second[@"label"] stringByReplacingOccurrencesOfString:@"." withString:@""] substringFromIndex:1].integerValue;
-    if (now <= 0 || before <= now || fabs(100.0 * (before-now)/before-percent) > 0.6) return nil;
-    return first[@"label"];
-}
-
-// A trend icon can become a stray OCR glyph. Only tolerate it when
-// a separately labelled average corroborates the comparison layout.
-// The reference amount can never supply the current fare.
-static NSString *FareBesideAverage(NSArray<NSDictionary *> *rows, NSDictionary *standard) {
-    NSDictionary *current = nil, *average = nil;
-    double top = [standard[@"y"] doubleValue], column = [standard[@"x"] doubleValue];
-    for (NSDictionary *row in rows) {
-        double x = [row[@"x"] doubleValue], dy = top - [row[@"y"] doubleValue];
-        if (dy < -.010 || dy > .078 || x < .60) continue;
-        NSString *s = normalizedText(row[@"label"]);
-        if ([s rangeOfString:@"(%|save|credit|discount|fee|promo|coupon|original|from |per |off )" options:NSRegularExpressionSearch].location != NSNotFound) return nil;
-        if (![s containsString:@"$"]) continue;
-        if (fabs(x-column) > .12 || x < .67) return nil;
-        if ([s rangeOfString:@"^(avg[.]?|average) +[$][0-9]{1,4}[.][0-9]{2}$" options:NSRegularExpressionSearch].location != NSNotFound) {
-            if (average) return nil;
-            average = row;
-        } else {
-            if (current || dy < .014 || dy > .045 ||
-                [s rangeOfString:@"^([^$+−% -] +)?[$][0-9]{1,4}[.][0-9]{2}$" options:NSRegularExpressionSearch].location == NSNotFound) return nil;
-            current = row;
-        }
-    }
-    if (!current || !average) return nil;
-    double gap = [current[@"y"] doubleValue] - [average[@"y"] doubleValue];
-    if (gap < .012 || gap > .032 || fabs([current[@"x"] doubleValue]-[average[@"x"] doubleValue]) > .055) return nil;
-    NSString *line = normalizedText(current[@"label"]);
-    return [line substringFromIndex:[line rangeOfString:@"$"].location];
-}
-
-// A second Vision pass can correct a badge word, never the digits, the
-// product, or a price. The existing geometry and discount math still apply.
-NSString *FareWithCorrectedBadge(NSArray<NSDictionary *> *rows, NSArray<NSDictionary *> *badges) {
-    NSMutableArray *updated = rows.mutableCopy;
-    BOOL changed = NO;
-    for (NSUInteger i=0; i<rows.count; i++) {
-        NSDictionary *item = rows[i];
-        NSString *raw = normalizedText(item[@"label"]);
-        if ([raw rangeOfString:@"^([^0-9$+%. ] +)?[-−]?[1-9][0-9]?% +[a-z]{2,4}$" options:NSRegularExpressionSearch].location == NSNotFound) continue;
-        NSString *expected = [[raw substringToIndex:NSMaxRange([raw rangeOfString:@"%"])] stringByAppendingString:@" off"];
-        if ([expected isEqual:raw]) continue;
-        NSUInteger hits = 0;
-        for (NSDictionary *badge in badges) {
-            if (fabs([item[@"x"] doubleValue]-[badge[@"x"] doubleValue]) > .02 ||
-                fabs([item[@"y"] doubleValue]-[badge[@"y"] doubleValue]) > .008) continue;
-            if (![normalizedText(badge[@"label"]) isEqual:expected]) return nil;
-            hits++;
-        }
-        if (hits != 1) continue;
-        NSMutableDictionary *fixed = item.mutableCopy;
-        fixed[@"label"] = expected;
-        updated[i] = fixed;
-        changed = YES;
-    }
-    return changed ? VisualStandardFare(updated) : nil;
-}
-
-// A horizontal pair needs separate columns, regardless of how far the
-// whole row moved. Vision supplies box widths as well as normalized centers.
-static BOOL isolatedHorizontalPair(NSArray<NSDictionary *> *rows, NSDictionary *standard, NSDictionary *price) {
-    double x = [standard[@"x"] doubleValue], y = [standard[@"y"] doubleValue];
-    double px = [price[@"x"] doubleValue], py = [price[@"y"] doubleValue];
-    double w = [standard[@"w"] doubleValue], pw = [price[@"w"] doubleValue];
-    // Within .12 the centers could belong to the same stacked column.
-    if (!(x > 0 && px <= 1 && px - x > .12 && y > 0 && y <= 1 && py > 0 && py <= 1)) return NO;
-    if (standard[@"w"] || price[@"w"]) {
-        if (!(w > 0 && pw > 0 && x - w/2 >= 0 && px + pw/2 <= 1 && x + w/2 < px - pw/2)) return NO;
-    }
-    for (NSDictionary *row in rows) {
-        if (row == standard || row == price) continue;
-        double otherY = [row[@"y"] doubleValue];
-        // Check both baselines. Even unfamiliar labels could qualify the
-        // amount or name another product, so don't try to enumerate them.
-        if (fabs(otherY - y) <= .020 || fabs(otherY - py) <= .020) return NO;
-        // Exclude an adjacent list price, badge or vertically stacked tile.
-        if (fabs(otherY - py) <= .045 && (fabs([row[@"x"] doubleValue] - px) <= .12 ||
-            [row[@"label"] containsString:@"$"] || [row[@"label"] containsString:@"%"])) return NO;
-    }
-    return YES;
-}
-
-// Require exactly one standard label and one unambiguous current price.
-NSString *VisualStandardFare(NSArray<NSDictionary *> *rows) {
-    NSDictionary *standard = nil;
-    BOOL stacked = NO, standardAction = NO;
-    for (NSDictionary *item in rows) {
-        NSString *label = normalizedText(item[@"label"]);
-        if ([label hasPrefix:@"select standard"]) standardAction = YES;
-        BOOL right = [item[@"x"] doubleValue] > 0.64;
-        BOOL standardLabel = [label rangeOfString:@"^standard([ :•,.]*[1-6])?$" options:NSRegularExpressionSearch].location != NSNotFound;
-        if (!(standardLabel || (!right && [@[@"lyft",@"lyft standard"] containsObject:label]))) continue;
-        if (standard) return nil;
-        standard = item;
-        stacked = right;
-    }
-    if (!standard || (stacked && !standardAction)) return nil;
-    if (stacked) {
-        NSString *paired = FareBesideAverage(rows,standard);
-        if (paired) return paired;
-        NSString *discount = DiscountedStandard(rows,standard);
-        if (discount) return discount;
-        for (NSDictionary *item in rows) {
-            double y = [standard[@"y"] doubleValue]-[item[@"y"] doubleValue];
-            if (y <= 0 || y > .078 || [item[@"x"] doubleValue] <= .6) continue;
-            // A nearby list price with a missing or illegible badge must
-            // not fall through to the single-price reader.
-            if ([item[@"label"] containsString:@"%"] || (y > .045 && [item[@"label"] containsString:@"$"])) return nil;
-        }
-    }
-    NSDictionary *price = nil;
-    for (NSDictionary *item in rows) {
-        double dy = fabs([item[@"y"] doubleValue] - [standard[@"y"] doubleValue]);
-        if (dy > (stacked ? 0.051 : 0.020)) continue;
-        NSString *line = item[@"label"];
-        if ([line rangeOfString:@"(save|credit|off |discount|promo|coupon|fee|per |original|from |[0-9]%)" options:NSRegularExpressionSearch|NSCaseInsensitiveSearch].location != NSNotFound) return nil;
-        if (![line containsString:@"$"]) continue;
-        if (stacked && ([item[@"y"] doubleValue] >= [standard[@"y"] doubleValue] ||
-            dy < 0.014 || dy > 0.045 || fabs([item[@"x"] doubleValue]-[standard[@"x"] doubleValue]) > 0.12)) return nil;
-        if (price || (stacked ? [item[@"x"] doubleValue] < 0.67 : dy > 0.013) ||
-            [line rangeOfString:@"^[$][0-9]{1,4}[.][0-9]{2}$" options:NSRegularExpressionSearch].location == NSNotFound) return nil;
-        price = item;
-    }
-    if (!stacked && price && !isolatedHorizontalPair(rows,standard,price)) return nil;
-    return price[@"label"];
 }
 
 static CGRect rowFrame(NSDictionary *row) {
@@ -1461,13 +1328,38 @@ static BOOL previewResult(NSString *text, NSDictionary *route, NSString *key) {
                                              options:NSRegularExpressionSearch range:NSMakeRange(0,text.length)];
     NSString *actual = previewPlace(text);
     if ([actual isEqual:previewPlace([NSString stringWithFormat:@"%@ %@",place,address])]) return YES;
+    // A city-qualified landmark may have an entrance listed at an
+    // intersection. Require its full requested title and a Maps street
+    // independently established at the original pin.
+    if ([key isEqual:@"pickup"] && [route[@"pickupCrossStreet"] length] && city.length &&
+        [place hasPrefix:[city stringByAppendingString:@" "]] &&
+        [previewPlace(route[@"pickupQuery"]) hasPrefix:[place stringByAppendingString:@" & "]]) {
+        NSString *prefix = [NSString stringWithFormat:@"%@ %@ & ",place,previewPlace(route[@"pickupCrossStreet"])];
+        if ([actual hasPrefix:prefix] &&
+            previewMatches([actual substringFromIndex:prefix.length],@"^[a-z .'-]{1,50} (rd|road|blvd|boulevard|st|street|ave|avenue|hwy|highway|dr|drive)$"))
+            return YES;
+    }
     NSArray *parts = [address componentsSeparatedByString:@","];
+    if ([key isEqual:@"dropoff"] && [route[@"dropoffStreet"] length] && city.length && parts.count >= 2 &&
+        [previewPlace(parts[1]) isEqual:city] && [previewStreet(parts[0]) isEqual:previewStreet(route[@"dropoffStreet"])] &&
+        [actual hasSuffix:[@" " stringByAppendingString:city]] && actual.length > city.length+1) {
+        NSString *line = [actual substringToIndex:actual.length-city.length-1];
+        // A result can expose the street once as its title and again as
+        // the first line of its subtitle. Both must match the same address.
+        NSString *expected = previewPlace(parts[0]);
+        if (previewMatches(line,@"^[0-9]+ (?:[a-z]|[0-9]+(?:st|nd|rd|th) [a-z])") &&
+            ([previewStreet(line) isEqual:previewStreet(expected)] ||
+             [line isEqual:[NSString stringWithFormat:@"%@ %@",expected,expected]])) return YES;
+    }
     if (!city.length || parts.count < 2 || ![previewPlace(parts[1]) isEqual:city] ||
         ![actual hasPrefix:[place stringByAppendingString:@" "]] || ![actual hasSuffix:[@" " stringByAppendingString:city]] ||
         actual.length <= place.length+city.length+2) return NO;
     NSString *street = previewStreet(parts[0]);
     NSString *candidate = [actual substringWithRange:NSMakeRange(place.length+1,actual.length-city.length-place.length-2)];
-    return previewMatches(street,@"^[0-9]+ [a-z]") && [previewStreet(candidate) isEqual:street];
+    if (!previewMatches(street,@"^[0-9]+ (?:[a-z]|[0-9]+(?:st|nd|rd|th) [a-z])")) return NO;
+    if ([previewStreet(candidate) isEqual:street]) return YES;
+    NSString *site = route[@"dropoffSiteStreet"];
+    return [key isEqual:@"dropoff"] && site.length && [previewStreet(candidate) isEqual:previewStreet(site)];
 }
 
 static NSString *previewRole(NSString *label) {
@@ -1529,8 +1421,20 @@ NSDictionary<NSString *,id> *PreviewPage(id root, NSDictionary<NSString *,NSStri
     return PreviewPageWithSelections(root,route,@"",[NSSet set]);
 }
 
+// Selecting a result can submit the entire route. An empty or absent field
+// imposes no ordering. A conflicting default can still be replaced directly.
+static BOOL wouldAcceptDefault(NSArray *rows, NSString *binding) {
+    for (NSDictionary *row in rows) {
+        if ([row[@"conflictingDefault"] boolValue] && ![row[@"binding"] isEqual:binding]) return YES;
+    }
+    return NO;
+}
+
 NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSString *,NSString *> *route,
                                                        NSString *bundle, NSSet<NSString *> *selections) {
+    BOOL useCurrent = [route[@"pickupSource"] isEqual:@"current"];
+    BOOL currentVisible = NO;
+    BOOL previousRoute = NO;
     NSDictionary *blocked = @{@"error":@"unsupported"};
     for (NSString *key in @[@"pickup",@"dropoff",@"pickupQuery",@"dropoffQuery",@"pickupAddress",@"dropoffAddress"]) {
         NSString *s = route[key];
@@ -1549,6 +1453,13 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
     CGRect screen = [(id<Element>)root frame];
     if (!CGPointEqualToPoint(screen.origin,CGPointZero) || screen.size.width >= screen.size.height) return blocked;
     NSMutableArray *rows = [page[@"rows"] mutableCopy];
+    for (NSUInteger i = 0; i < rows.count; i++) {
+        NSArray *parts = struckText(sources[i]);
+        if (!parts.count) continue;
+        NSMutableDictionary *row = [rows[i] mutableCopy];
+        row[@"struckText"] = parts;
+        rows[i] = row.copy;
+    }
     NSMutableArray *todo = [NSMutableArray arrayWithObject:root], *controls = [NSMutableArray array];
     NSMutableDictionary *fields = [NSMutableDictionary dictionary], *values = [NSMutableDictionary dictionary];
     NSMapTable *bars = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality valueOptions:NSPointerFunctionsStrongMemory];
@@ -1611,8 +1522,15 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
         NSString *hint = readableText(field(node,@"placeholderValue"));
         NSString *binding = [role stringByAppendingString:@"Query"];
         BOOL empty = ![raw length] || (hint.length && [raw isEqual:hint] && ![value isEqual:@"current location"]);
-        if (!empty && !([role isEqual:@"pickup"] && [value isEqual:@"current location"]) &&
-            ![value isEqual:normalizedText(route[role])] && ![value isEqual:normalizedText(route[binding])]) return blocked;
+        BOOL requested = [value isEqual:normalizedText(route[role])] || [value isEqual:normalizedText(route[binding])];
+        if ([role isEqual:@"dropoff"] && [route[@"dropoffStreet"] length] &&
+            [previewStreet(value) isEqual:previewStreet(route[@"dropoffStreet"])]) requested = YES;
+        BOOL locationDefault = [role isEqual:@"pickup"] && ([value isEqual:@"current location"] ||
+            (empty && ([normalizedText(hint) isEqual:@"current location"] ||
+                       [normalizedText(field(node,@"label")) isEqual:@"current location"])));
+        // An old preview can reopen in its route editor. Never edit a
+        // preexisting route. Only an independently eligible Back may exit it.
+        if (!empty && !locationDefault && !requested) previousRoute = YES;
         if ([focus boolValue]) focused = role;
         fields[role] = node;
         values[role] = empty ? @"" : value;
@@ -1627,6 +1545,8 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
         }
         NSMutableDictionary *editor = [rows[index] mutableCopy];
         editor[@"binding"] = binding;
+        if (locationDefault && useCurrent) currentVisible = YES;
+        else if (locationDefault && !requested) editor[@"conflictingDefault"] = @YES;
         editor[@"focused"] = @([focus boolValue]);
         editor[@"label"] = readableText(field(node,@"label"));
         editor[@"type"] = @(type);
@@ -1650,8 +1570,9 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
         optional |= previewMatches(s,@"\\b(optional|skip|continue without)\\b");
         detail |= previewMatches(s,@"\\b(airline|terminal|flight details|flight number)\\b");
     }
+    if (previousRoute && (transaction || fare || editing)) return blocked;
     if (fields.count && (transaction || fare)) {
-        if (editing || ![values[@"pickup"] isEqual:normalizedText(route[@"pickup"])] ||
+        if (editing || (!currentVisible && ![values[@"pickup"] isEqual:normalizedText(route[@"pickup"])]) ||
             ![values[@"dropoff"] isEqual:normalizedText(route[@"dropoff"])]) return blocked;
         return @{@"rows":rows.copy,@"width":page[@"width"],@"height":page[@"height"]};
     }
@@ -1680,6 +1601,7 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
         if (!editor && !nativeBack && (!(button || cell) || !readableText(field(node,@"label")).length)) continue;
         NSString *kind = nil, *identity = nil, *endpoint = nil;
         if (editor) {
+            if (useCurrent && node == pickup) continue;
             NSString *role = node == pickup ? @"pickup" : @"dropoff";
             endpoint = row[@"binding"];
             if (!endpoint || fields[role] != node) return blocked;
@@ -1707,14 +1629,15 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
                    previewMatches(s,@"^(skip|skip (airline|flight) details|continue without (airline|flight) details)$")) {
             kind = @"tap";
             identity = @"optional";
-        } else if (button && [focused isEqual:@"pickup"] && [values[@"pickup"] isEqual:@"current location"] &&
+        } else if (!useCurrent && button && [focused isEqual:@"pickup"] && [values[@"pickup"] isEqual:@"current location"] &&
                    previewMatches(s,@"^clear( text| pickup| pickup location| search text| search| field)?$") &&
                    frame.size.width <= 66 && frame.size.height <= 66 &&
                    fabs(CGRectGetMidY(frame)-CGRectGetMidY(pickup.frame)) < 13 &&
                    fabs(CGRectGetMidX(frame)-CGRectGetMaxX(pickup.frame)) < 55) {
             kind = @"tap";
             identity = @"default";
-        } else if (focused && (![values[focused] length] || [values[focused] isEqual:normalizedText(route[binding])] ||
+        } else if (focused && !(useCurrent && [focused isEqual:@"pickup"]) &&
+                   (![values[focused] length] || [values[focused] isEqual:normalizedText(route[binding])] ||
                    ([focused isEqual:@"pickup"] && [values[focused] isEqual:@"current location"])) &&
                    previewResult(s,route,focused) && CGRectGetMaxY(frame) <= CGRectGetMinY(keyboard) &&
                    frame.size.width >= 145 && frame.size.height >= 32) {
@@ -1722,7 +1645,7 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
             identity = @"suggestion";
             endpoint = binding;
         }
-        if (!kind) continue;
+        if (!kind || (previousRoute && ![kind isEqual:@"back"])) continue;
         // A safe-looking label must not override conflicting native metadata.
         if (previewMatches(previewIdentifier(node),@"\\b(confirm|checkout|purchase|payment|pay|book|reserve|submit|send|request ride|delete|password|passcode|pin code)\\b")) continue;
         if (choices[identity]) [ambiguous addObject:identity];
@@ -1733,6 +1656,8 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
         target[@"identifier"] = previewIdentifier(node);
         if (node == choice) target[@"locationOnly"] = @YES;
         if (endpoint) target[@"binding"] = endpoint;
+        if (currentVisible && [identity isEqual:@"suggestion"] && [endpoint isEqual:@"dropoffQuery"])
+            target[@"keepsCurrentPickup"] = @YES;
         choices[identity] = @[@(i),target.copy];
     }
     for (NSString *identity in choices) {
@@ -1752,6 +1677,13 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
             if (CGRectIntersectsRect(other.frame,patch)) { clear = NO; break; }
         }
         if ([identity isEqual:@"suggestion"]) {
+            if (wouldAcceptDefault(rows,row[@"binding"])) {
+                NSMutableDictionary *deferred = row.mutableCopy;
+                [deferred removeObjectForKey:@"navigation"];
+                deferred[@"denial"] = @"Selecting this result could use a conflicting default in another field.";
+                rows[i] = deferred.copy;
+                continue;
+            }
             // A conflicting visible title overrides the flattened AX label.
             NSString *expected = [NSString stringWithFormat:@" %@ ",previewPlace(row[@"text"])];
             for (NSDictionary *child in rows) {
@@ -1762,6 +1694,8 @@ NSDictionary<NSString *,id> *PreviewPageWithSelections(id root, NSDictionary<NSS
         }
         if (clear) rows[i] = row;
     }
+    if (previousRoute && ![rows filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"navigation == 'back'"]].count)
+        return blocked;
     if (browse && rows.count <= 178) {
         // Reuse only native list scroll gestures, never tabs or other actions.
         for (NSDictionary *item in IndexedPage(root)[@"rows"])
@@ -1849,6 +1783,7 @@ static NSString *checkedFare(id root, NSString *pickupName, NSArray<NSString *> 
         fromHint |= origin;
         toHint |= destination;
         if (![s containsString:@"$"]) continue;
+        if (struckText(node).count) return nil;
         if (!previewMatches(s,@"^(?:(?:estimated )?(?:trip total|ride total|total|fare|price)[: ·]+)?[$][0-9]{1,4}[.][0-9]{2}$")) return nil;
         if ([s rangeOfString:@"(save|discount|credit|original|off |fee|tax|balance|tip|per |plus |promo|starting|from |range)" options:NSRegularExpressionSearch].location != NSNotFound) return nil;
         NSArray *matches = [usd matchesInString:s options:0 range:NSMakeRange(0,s.length)];
@@ -1951,68 +1886,6 @@ static NSString *stopLayout(id root, NSString *pickupName, NSArray<NSString *> *
     return (a && b && fabs(a-b)<=13) ? @"matchedRows" : @"notGrouped";
 }
 
-// Direction is established only by a complete route heading or the two
-// complete labels in the provider's left-to-right route bar.
-NSString *LyftHeader(NSArray<NSDictionary *> *lines, NSString *pickup, NSString *dropoff) {
-    return LyftHeaderWithPlaces(lines,pickup,dropoff,@[]);
-}
-
-CGRect RideHeaderRegion(NSArray<NSDictionary *> *lines, NSString *dropoff) {
-    NSString *to = normalizedText(dropoff);
-    if (to.length < 3) return CGRectZero;
-    CGRect region = CGRectZero;
-    for (NSDictionary *line in lines) {
-        if (![normalizedText(line[@"label"]) hasSuffix:to]) continue;
-        double y = [line[@"y"] doubleValue];
-        if (!isfinite(y) || y <= 0 || y >= 1 || !CGRectIsEmpty(region)) return CGRectZero;
-        region = CGRectIntersection(CGRectMake(0,y-.035,1,.070),CGRectMake(0,0,1,1));
-    }
-    return region;
-}
-
-NSString *LyftHeaderWithPlaces(NSArray<NSDictionary *> *lines, NSString *pickup, NSString *dropoff, NSArray<NSString *> *placeLabels) {
-    NSString *from = normalizedText(pickup), *to = normalizedText(dropoff);
-    if (from.length < 3 || to.length < 3 || [from isEqual:to]) return @"unmatched";
-    // Anchor to the requested destination. Gather only fragments on
-    // its baseline, even if OCR split the heading across observations.
-    NSDictionary *anchor = nil;
-    for (NSDictionary *line in lines) {
-        NSString *label = normalizedText(line[@"label"]);
-        if (![label hasSuffix:to]) continue;
-        if (anchor) return @"unmatched";
-        anchor = line;
-    }
-    if (!anchor) return @"unmatched";
-    double center = [anchor[@"y"] doubleValue];
-    if (!isfinite(center) || center<=0 || center>=1) return @"unmatched";
-    NSMutableArray *header = [NSMutableArray array];
-    for (NSDictionary *line in lines) {
-        double x = [line[@"x"] doubleValue], y = [line[@"y"] doubleValue];
-        if (!isfinite(x) || !isfinite(y) || fabs(y-center)>.012 || x<.08 || x>.95) continue;
-        [header addObject:line];
-    }
-    if (!header.count || header.count>8) return @"unmatched";
-    [header sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        return [a[@"x"] compare:b[@"x"]];
-    }];
-    NSString *text = normalizedText([[header valueForKey:@"label"] componentsJoinedByString:@" "]);
-    text = [text stringByReplacingOccurrencesOfString:@"→" withString:@">"];
-    NSArray *pair = [text componentsSeparatedByString:@">"];
-    NSString *origin = nil, *end = nil;
-    if (pair.count == 2) {
-        origin = normalizedText(pair.firstObject); end = normalizedText(pair.lastObject);
-    } else if (pair.count == 1 && header.count == 2 && center>=.855 && center<=.93 &&
-               [header[0][@"x"] doubleValue]<=.45 && [header[1][@"x"] doubleValue]>=.55) {
-        origin = normalizedText(header[0][@"label"]); end = normalizedText(header[1][@"label"]);
-    } else return @"unmatched";
-    if (![end isEqual:to]) return @"unmatched";
-    if ([origin isEqual:from]) return @"orderedStops";
-    NSUInteger index = [placeLabels indexOfObject:origin];
-    if (index != NSNotFound && ![origin isEqual:to] && [placeLabels indexOfObjectWithOptions:NSEnumerationReverse passingTest:^BOOL(NSString *label, NSUInteger i, BOOL *stop) { return [label isEqual:origin]; }] == index)
-        return [NSString stringWithFormat:@"site%lu",(unsigned long)index];
-    return @"unmatched";
-}
-
 NSString *CreationTarget(id root, BOOL camera, NSString *expected, CGRect *frame) {
     *frame = CGRectZero;
     if (!root) return @"focus";
@@ -2099,6 +1972,9 @@ static NSArray *checkedStep(NSDictionary *expected, NSDictionary *fresh, NSInteg
                    (!values && [role isEqual:@"tab"] && [kind isEqual:@"tab"]);
     if (values) {
         NSInteger type = [row[@"type"] integerValue];
+        if ([values[@"pickupSource"] isEqual:@"current"] && [binding isEqual:@"pickupQuery"]) return nil;
+        if (row[@"keepsCurrentPickup"] && ![values[@"pickupSource"] isEqual:@"current"]) return nil;
+        if ([kind isEqual:@"tap"] && binding && wouldAcceptDefault(rows,binding)) return nil;
         if ([kind isEqual:@"tap"]) allowed = (type == 9 && [role isEqual:@"button"]) || (type == 75 && [role isEqual:@"cell"]);
         if ([kind isEqual:@"back"] && type != 9) return nil;
         if ([kind isEqual:@"type"] || [kind isEqual:@"focus"]) {

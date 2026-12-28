@@ -77,6 +77,10 @@ struct ChatDrawer: View {
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.interactively)
             }
+            #if DEBUG && !targetEnvironment(simulator)
+            DemoLocationToggle()
+                .padding(.horizontal,16).padding(.bottom,8)
+            #endif
         }
         .frame(maxHeight:.infinity,alignment:.top)
         .background(paper.ignoresSafeArea())
@@ -88,3 +92,95 @@ struct ChatDrawer: View {
         } message: { item in Text("“" + item.title + "” will be removed from this iPhone.") }
     }
 }
+
+#if DEBUG && !targetEnvironment(simulator)
+// The paired Mac reads only this switch's request, outside the agent loop.
+// Keep the last command across drawer closures and app restarts. An elapsed
+// deadline alone isn't proof that Xcode has cleared a device-wide simulation.
+private struct DemoLocationToggle: View {
+    private struct Request: Codable {
+        let id: UUID
+        let enabled: Bool
+        let created: TimeInterval
+    }
+    private struct Receipt: Decodable {
+        let id: UUID
+        let status: String
+        let until: TimeInterval
+    }
+    private let requestURL = URL.applicationSupportDirectory.appending(path:"ios-use-demo-request.json")
+    private let receiptURL = URL.applicationSupportDirectory.appending(path:"ios-use-demo-receipt.json")
+    @State private var request: Request?
+    @State private var receipt: Receipt?
+    @State private var now = Date.now.timeIntervalSince1970
+    @State private var writeFailed = false
+
+    private var status: String {
+        guard let request else { return "off" }
+        if let receipt, receipt.id == request.id {
+            if receipt.status == "on", now >= receipt.until { return "clearing" }
+            return receipt.status
+        }
+        if now - request.created > 15 { return "unknown" }
+        return request.enabled ? "starting" : "stopping"
+    }
+
+    private var detail: String {
+        if writeFailed { return "Couldn’t save the change. Try again." }
+        switch status {
+        case "off": return "Ferry Building · All apps · 10 min. May trigger Find My alerts."
+        case "starting": return "Waiting for your Mac…"
+        case "stopping": return "Restoring location…"
+        case "on":
+            let end = Date(timeIntervalSince1970:receipt?.until ?? now)
+            return "Ferry Building · All apps until " + end.formatted(date:.omitted,time:.shortened)
+        case "failed": return "Couldn’t start. Check the Mac helper and try again."
+        default: return "No confirmation. Open Location Demo on your Mac and reset."
+        }
+    }
+
+    private func change(_ enabled: Bool) {
+        let next = Request(id:UUID(),enabled:enabled,created:Date.now.timeIntervalSince1970)
+        do {
+            try FileManager.default.createDirectory(at:URL.applicationSupportDirectory,withIntermediateDirectories:true)
+            try JSONEncoder().encode(next).write(to:requestURL,options:.atomic)
+            request = next
+            receipt = nil
+            writeFailed = false
+        } catch { writeFailed = true }
+    }
+
+    var body: some View {
+        let busy = status == "starting" || status == "stopping"
+        HStack {
+            VStack(alignment:.leading,spacing:4) {
+                Text("Simulate location").font(.subheadline.weight(.semibold))
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            Spacer(minLength:4)
+            if busy {
+                ProgressView().frame(width:52,height:34)
+            } else if status == "unknown" || status == "clearing" {
+                Button("Reset") { change(false) }.buttonStyle(.bordered)
+            } else {
+                Toggle("Simulate location",isOn:Binding(get:{ status == "on" },set:change))
+                    .labelsHidden().accessibilityIdentifier("demo.location")
+            }
+        }
+        .padding(14).background(.white,in:RoundedRectangle(cornerRadius:16))
+        .task {
+            if let data = try? Data(contentsOf:requestURL) {
+                request = try? JSONDecoder().decode(Request.self,from:data)
+            }
+            while !Task.isCancelled {
+                now = Date.now.timeIntervalSince1970
+                if let data = try? Data(contentsOf:receiptURL),
+                   let reply = try? JSONDecoder().decode(Receipt.self,from:data), reply.id == request?.id {
+                    receipt = reply
+                }
+                try? await Task.sleep(for:.milliseconds(400))
+            }
+        }
+    }
+}
+#endif

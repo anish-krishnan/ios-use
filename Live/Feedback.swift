@@ -11,7 +11,7 @@ struct Feedback {
     private var previous: String?
 
     // A second observation can resolve loading. Never retry the actual action.
-    mutating func accept(_ fact: String, confirmingPlace: Bool, checkingRoute: Bool = false, visualFallback: Bool = false) -> LiveStep {
+    mutating func accept(_ fact: String, confirmingPlace: Bool, checkingRoute: Bool = false, stopOnEmpty: Bool = false) -> LiveStep {
         guard result == .wait else { return result }
         attempts += 1
         stable = previous == fact
@@ -19,9 +19,9 @@ struct Feedback {
             result = .stop
         } else if previous == fact && (!confirmingPlace || fact == "place") && (!checkingRoute || fact.hasPrefix("bound:")) {
             result = .verified
-        } else if checkingRoute && visualFallback && stable && fact.hasPrefix("preview.") && fact.contains(".noAmount.") && !fact.contains(".airport.") {
+        } else if checkingRoute && stopOnEmpty && stable && fact.hasPrefix("preview.") && fact.contains(".noAmount.") && !fact.contains(".airport.") {
             // An accessibility tree with no prices can stay identical indefinitely.
-            // Hand off to independent visual verification instead of accepting it.
+            // Return partial evidence without accepting it.
             result = .partial
         } else if attempts >= 5 {
             result = .partial
@@ -70,11 +70,24 @@ struct FareSample {
     let route: RoutePreview
     let time: TimeInterval
 
+    // Admit fresh evidence at the comparison boundary, including a
+    // well-grounded observation even when native corroboration is absent.
+    static func samples(_ rows:[FareRow], task:UUID, route:RoutePreview, now:Date) -> [Self] {
+        rows.compactMap { row in
+            guard row.eligible(for:route,now:now), let price = row.amount,
+                  row.screen == nil || row.screen?.observation.task == task else { return nil }
+            return Self(provider:row.provider,reading:RideReading(previewAmount:price,corroborated:row.verified),
+                        route:route,time:row.observed.timeIntervalSinceReferenceDate)
+        }
+    }
+
+    private var comparable:Bool { (reading.matched || reading.category == "observed") && reading.amount != nil }
+
     static func cheapest(_ samples: [Self], for apps: [PhoneApp], now: TimeInterval) -> [PhoneApp] {
         guard let first = samples.first, apps.count > 1, Set(apps).count == apps.count,
               samples.count == apps.count, Set(samples.map(\.provider)) == Set(apps),
               apps.allSatisfy(\.ride), samples.allSatisfy({
-                  $0.reading.matched && $0.route == first.route && $0.time <= now && now - $0.time <= 60
+                  $0.comparable && $0.route == first.route && $0.time <= now && now - $0.time <= 60
               }) else { return [] }
         let prices = samples.compactMap(\.cents)
         guard prices.count == samples.count, let minimum = prices.min(), minimum > 0 else { return [] }
@@ -89,6 +102,7 @@ struct FareRow: Identifiable, Codable, Sendable {
     let note: String
     let observed: Date
     var lowest = false
+    var screen:ScreenEvidence? = nil
 
     static func screenAmount(_ data:Data) -> String? {
         struct Answer:Decodable { let fare:String? }
@@ -108,8 +122,18 @@ struct FareRow: Identifiable, Codable, Sendable {
     }
     var id: String { provider.rawValue }
     var title: String { provider.fareTitle }
+    // Older chats included the evidence status in the trip notes.
+    var tripNote: String {
+        guard verified || isObservation else { return note }
+        for status in ["Observed by Sol","Both stops and fare corroborated","Both stops verified","Landmarks verified"] {
+            if note == status { return "" }
+            let prefix = status + " · "
+            if note.hasPrefix(prefix) { return String(note.dropFirst(prefix.count)) }
+        }
+        return note
+    }
     var evidence: String {
-        title + " • " + (amount ?? "No price") + " • " + note
+        [title,amount ?? "No price",tripNote].filter { !$0.isEmpty }.joined(separator:" • ")
     }
 }
 
@@ -146,7 +170,7 @@ extension FareSample {
     // a missing third quote turn into a claim about the cheapest overall.
     static func pairSummary(_ samples:[Self], for apps:[PhoneApp], now:TimeInterval) -> String? {
         guard apps.count == 3, Set(apps).count == 3, apps.allSatisfy(\.ride) else { return nil }
-        let pair = samples.filter { $0.reading.matched && $0.reading.amount != nil }
+        let pair = samples.filter(\.comparable)
         let names = pair.map(\.provider)
         guard pair.count == 2, Set(names).isSubset(of:Set(apps)),
               !cheapest(pair,for:names,now:now).isEmpty,
@@ -160,36 +184,24 @@ extension FareSample {
 }
 
 extension RideReading {
-    static func lyftHeader(_ first:String,_ second:String,route:RoutePreview,catalog:PickupCatalog? = nil) -> (reading:Self,site:PickupCatalog.Match?)? {
-        guard first == second else { return nil }
-        let parts = first.components(separatedBy:"|")
-        guard parts.count == 2 else { return nil }
-        let flags = parts[0].components(separatedBy:".")
-        guard flags.count == 7, flags.first == "vision", flags[2] == "1", flags[4] == "1", flags[5] == "0" else { return nil }
-        let site:PickupCatalog.Match?
-        if flags[6] == "orderedStops", flags[1] == "1" {site=nil}
-        else {
-            guard let catalog,catalog.venue == route.pickup,flags[6].hasPrefix("site"),
-                  let index=Int(flags[6].dropFirst(4)),catalog.entries.indices.contains(index),
-                  flags[6]=="site"+String(index) else { return nil }
-            site=catalog.entries[index]
-        }
-        var feedback = Feedback()
-        for frame in [first,second] {
-            guard let token = frame.components(separatedBy:"|").last else { return nil }
-            _ = feedback.accept("bound:" + token,confirmingPlace:false,checkingRoute:true)
-        }
-        let reading = Self("bound:" + parts[1],feedback:feedback)
-        guard reading.amount != nil else { return nil }
-        return (reading,site)
-    }
-}
-
-extension RideReading {
-    private init(previewAmount:String) {
-        category = "verified"
+    fileprivate init(previewAmount:String,corroborated:Bool = true) {
+        category = corroborated ? "verified" : "observed"
         amount = previewAmount
-        matched = true
+        matched = corroborated
+    }
+
+    // Try the existing conservative accessibility matcher without using
+    // Sol's proposed price. This path can corroborate or contradict a claim.
+    static func independentPrice(rows:[AgentRow],route:RoutePreview,product:String,singleProduct:Bool,
+                                 catalog:PickupCatalog?) -> String? {
+        let amounts = Set(rows.flatMap { row in
+            row.text.matches(of:#/[$][0-9]{1,4}[.][0-9]{2}/#).map { String($0.output) }
+        })
+        guard amounts.count <= 12 else { return nil }
+        let supported = amounts.filter {
+            preview(rows:rows,route:route,product:product,singleProduct:singleProduct,amount:$0,catalog:catalog) != nil
+        }
+        return supported.count == 1 ? supported.first : nil
     }
 
     // One local observation. The caller must recheck the same route, site and
@@ -206,7 +218,7 @@ extension RideReading {
         guard route.pickup.valid, route.dropoff.valid, from != to, !from.isEmpty, !to.isEmpty, !name.isEmpty,
               route.pickup.latitude != route.dropoff.latitude || route.pickup.longitude != route.dropoff.longitude,
               matches(amount,#"^[$](?:0|[1-9][0-9]{0,3})[.][0-9]{2}\z"#), amount != "$0.00",
-              (1...180).contains(rows.count) else { return nil }
+              (1...180).contains(rows.count), !rows.contains(where:{ !$0.struckText.isEmpty }) else { return nil }
         let sites = (catalog?.venue == route.pickup ? catalog?.entries ?? [] : []).filter { $0.label != to }
         let origins = Set([from] + sites.map(\.label))
         var starts = Set<String>(), ends = Set<String>(), headers = [String]()

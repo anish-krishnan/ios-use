@@ -1,5 +1,7 @@
 # General agent benchmark
 
+The [strict response measurements](strict-responses.json) separate the frozen cases from the native driver scenarios, including the first attempts, retests and additional Clock and Waymo checks. See the [comparison with prompted JSON](../../RESULTS.md#strict-responses-and-native-function-calls).
+
 The frozen scenarios below supply their own permissions. Run `zsh scripts/check-clock.zsh` for the [native driver fixtures](../../Tools/InteractionBench.swift), which build accessibility trees and require the production driver to discover eligible controls. See [results and test boundaries](../../RESULTS.md#direct-input-and-return-visits) and [per-attempt metrics](direct-input.json).
 
 [GPT-6.2 Sol on iPhone with scrolling](sol-scroll.json) passed **15/15** in 30 calls in one run. The five new cases consumed 13 calls. It took three simulated scrolls to reach the matching tree, and the unchanged-page case stopped after one scroll.

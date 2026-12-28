@@ -1,5 +1,10 @@
 #import <XCTest/XCTest.h>
 #import "../App/Screen.h"
+#if TARGET_OS_OSX
+#import <AppKit/NSAttributedString.h>
+#else
+#import <UIKit/NSAttributedString.h>
+#endif
 
 @interface MockElement : NSObject
 @property (copy) NSString *label;
@@ -1300,55 +1305,13 @@
     [root.children[1] setLabel:@"Destination: City Park"];
     XCTAssertEqualObjects(RidePreviewFact(root,@"com.zimride.instant",@"Terminal",@"City Park"),@"bound:$15.99");
     XCTAssertFalse([UberPreviewFact(root,@"Terminal",@"City Park") hasPrefix:@"bound:"]);
-    row.label = @"Lyft XL, $18.99";
-    XCTAssertFalse([RidePreviewFact(root,@"com.zimride.instant",@"Terminal",@"City Park") hasPrefix:@"bound:"]);
-}
-
-- (void)testVisualPriceAlignmentAndAmbiguity {
-    NSDictionary *standard = @{@"label":@"Lyft",@"x":@0.25,@"y":@0.4};
-    NSDictionary *price = @{@"label":@"$14.49",@"x":@0.85,@"y":@0.407};
-    XCTAssertEqualObjects(VisualStandardFare(@[standard,price]),@"$14.49");
-    XCTAssertNil(VisualStandardFare(@[standard,price,price]));
-    XCTAssertNil(VisualStandardFare(@[price]));
-    XCTAssertNil(VisualStandardFare(@[standard,@{@"label":@"$8.00",@"x":@0.92,@"y":@0.18}]));
-    XCTAssertNil(VisualStandardFare(@[standard,price,@{@"label":@"Save 5%",@"x":@0.55,@"y":@0.41}]));
-}
-
-- (void)testHorizontalStandardFareFollowsItsLabel {
-    NSDictionary *standard = @{@"label":@"Lyft",@"x":@.25,@"y":@.4};
-    for (NSNumber *x in @[@.55,@.66,@.68,@.85]) {
-        NSDictionary *price = @{@"label":@"$14.49",@"x":x,@"y":@.407};
-        XCTAssertEqualObjects(VisualStandardFare(@[price,standard]),@"$14.49");
-    }
-    NSDictionary *shifted = @{@"label":@"Standard 4",@"x":@.40,@"w":@.22,@"y":@.4};
-    NSDictionary *price = @{@"label":@"$14.49",@"x":@.64,@"w":@.16,@"y":@.407};
-    NSDictionary *other = @{@"label":@"Extra Comfort",@"x":@.4,@"y":@.32};
-    NSDictionary *higher = @{@"label":@"$28.99",@"x":@.64,@"y":@.32};
-    XCTAssertEqualObjects(VisualStandardFare(@[higher,shifted,other,price]),@"$14.49");
-    XCTAssertNil(VisualStandardFare(@[shifted,higher,other]));
-    // A plausible center is insufficient when the boxes actually overlap.
-    XCTAssertNil(VisualStandardFare(@[shifted,@{@"label":@"$14.49",@"x":@.57,@"w":@.16,@"y":@.407}]));
-    for (NSNumber *x in @[@.1,@.25,@.31]) {
-        XCTAssertNil(VisualStandardFare(@[standard,@{@"label":@"$14.49",@"x":x,@"y":@.407}]));
-    }
-}
-
-- (void)testHorizontalStandardFareRejectsCompetingEvidence {
-    NSDictionary *standard = @{@"label":@"Lyft Standard",@"x":@.25,@"y":@.40};
-    for (NSNumber *x in @[@.55,@.85]) {
-        NSDictionary *price = @{@"label":@"$14.49",@"x":x,@"y":@.412};
-        for (NSDictionary *extra in @[
-            @{@"label":@"XL",@"x":@.42,@"y":@.40},
-            @{@"label":@"New tier",@"x":@.25,@"y":@.423},
-            @{@"label":@"Priority",@"x":x,@"y":@.443},
-            @{@"label":@"$25.99",@"x":x,@"y":@.381},
-            @{@"label":@"20% off",@"x":@.38,@"y":@.384},
-            @{@"label":@"avg.",@"x":@.4,@"y":@.409},
-            @{@"label":@"$15.99",@"x":@.93,@"y":@.401},
-            price
-        ]) {
-            XCTAssertNil(VisualStandardFare(@[price,standard,extra]),@"Unexpected match with %@",extra);
-        }
+    for (NSString *label in @[@"Lyft XL, $18.99", @"Lyft Wait & Save, $11.50", @"Lyft, average $16.00",
+                              @"Lyft Standard, was $21.15", @"Lyft Standard, $21.15 off",
+                              @"Lyft Standard, $12.34 ($15.00)", @"Lyft Standard, $0.00"]) {
+        row.label = label;
+        NSString *fact = RidePreviewFact(root,@"com.zimride.instant",@"Terminal",@"City Park");
+        XCTAssertTrue([fact hasPrefix:@"preview."],@"%@",label);
+        XCTAssertFalse([fact containsString:@"$"],@"%@",label);
     }
 }
 
@@ -1407,6 +1370,137 @@
     clear.label = @"Remove favorite";
     clear.frame = CGRectMake(20,220,360,70);
     XCTAssertEqualObjects([[self previewActions:root] valueForKey:@"navigation"],(@[@"type"]));
+}
+
+- (void)testPreviewCanKeepOnlyAnAuthorizedCurrentPickup {
+    MockElement *root = [self previewEditor], *suggestion = root.children[3];
+    suggestion.label = @"West Gallery, 18 West St, Richmond";
+    suggestion.frame = CGRectMake(20,240,360,60);
+    NSMutableDictionary *route = self.previewRoute.mutableCopy;
+    route[@"pickupSource"] = @"current";
+    NSDictionary *page = PreviewPage(root,route);
+    NSArray *rows = page[@"rows"];
+    NSInteger i = [[rows valueForKey:@"text"] indexOfObject:suggestion.label];
+    NSInteger j = [[rows valueForKey:@"binding"] indexOfObject:@"pickupQuery"];
+    XCTAssertNil(rows[j][@"navigation"]);
+    XCTAssertNil(rows[j][@"conflictingDefault"]);
+    XCTAssertEqualObjects(rows[i][@"keepsCurrentPickup"],@YES);
+    NSString *literal;
+    XCTAssertNotNil(CheckedNavigation(page,page,i,route,[NSSet set],&literal));
+    XCTAssertNil(CheckedNavigation(page,page,i,self.previewRoute,[NSSet set],&literal));
+    XCTAssertNil(CheckedNavigation(page,page,j,route,[NSSet set],&literal));
+    suggestion.label = @"West Gallery, 42 West St, Richmond";
+    route[@"dropoffCity"] = @"Richmond";
+    XCTAssertNil(PreviewPage(root,route)[@"rows"][i][@"navigation"]);
+    route[@"dropoffSiteStreet"] = @"42 West Street";
+    XCTAssertEqualObjects(PreviewPage(root,route)[@"rows"][i][@"navigation"],@"tap");
+    suggestion.label = @"West Gallery Theatre, 42 West St, Richmond";
+    XCTAssertNil(PreviewPage(root,route)[@"rows"][i][@"navigation"]);
+}
+
+- (void)testNumberedAvenueStillChecksTheWholeLandmark {
+    MockElement *root = [self previewEditor], *from = root.children[0], *to = root.children[1], *cell = root.children[3];
+    NSMutableDictionary *route = self.previewRoute.mutableCopy;
+    route[@"dropoffCity"] = @"San Francisco";
+    route[@"dropoff"] = @"Legion of Honor";
+    route[@"dropoffAddress"] = @"100 34th Ave, San Francisco, CA 94121";
+    route[@"dropoffQuery"] = @"Legion of Honor San Francisco";
+    from.value = route[@"pickup"];
+    to.value = route[@"dropoffQuery"];
+    cell.frame = CGRectMake(20,240,360,60);
+    for (NSString *label in @[@"Legion of Honor, 100 34th Ave, San Francisco, 4.1 mi",
+                              @"Legion of Honor Museum Store, 100 34th Ave, San Francisco",
+                              @"Legion of Honor Café, 100 34th Ave, San Francisco",
+                              @"Legion of Honor, 100 35th Ave, San Francisco"]) {
+        cell.label = label;
+        NSArray *actions = [PreviewPage(root,route)[@"rows"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"navigation == 'tap'"]];
+        XCTAssertEqual(actions.count,[label hasSuffix:@"4.1 mi"] ? 1u : 0u,@"%@",label);
+    }
+}
+
+- (void)testDestinationMayUseOnlyTheCorroboratedNumberedStreet {
+    MockElement *root = [self previewEditor], *from = root.children[0], *to = root.children[1], *cell = root.children[3];
+    NSMutableDictionary *route = self.previewRoute.mutableCopy;
+    route[@"dropoffCity"] = @"Richmond";
+    route[@"dropoffQuery"] = @"18 West St, Richmond";
+    from.value = route[@"pickup"];
+    to.value = route[@"dropoffQuery"];
+    cell.label = @"18 West Street, Richmond, 2 mi";
+    cell.frame = CGRectMake(20,240,360,60);
+    NSArray *(^actions)(void) = ^{
+        return [PreviewPage(root,route)[@"rows"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"navigation == 'tap'"]];
+    };
+    XCTAssertEqual(actions().count,0u);
+    route[@"dropoffStreet"] = @"18 West St";
+    XCTAssertEqual(actions().count,1u);
+    cell.label = @"18 West St, 18 West St, Richmond, 4.8 mi";
+    XCTAssertEqual(actions().count,1u);
+    for (NSString *label in @[@"18 West St, Oakland",@"16 West St, Richmond",@"18 West St Apt 2, Richmond"]) {
+        cell.label = label;
+        XCTAssertEqual(actions().count,0u);
+    }
+}
+
+- (void)testCityLandmarkIntersectionNeedsMappedStreetAndExactTitle {
+    MockElement *root = [self previewEditor], *from = root.children[0], *to = root.children[1], *cell = root.children[3];
+    NSMutableDictionary *route = self.previewRoute.mutableCopy;
+    route[@"pickup"] = @"Oakland Gallery";
+    route[@"pickupQuery"] = @"Oakland Gallery & Museum";
+    route[@"pickupCity"] = @"Oakland";
+    from.hasKeyboardFocus = YES;
+    from.value = route[@"pickupQuery"];
+    to.hasKeyboardFocus = NO;
+    cell.label = @"Oakland Gallery, Lake Blvd &, Upper Pine Hwy, 2.1 mi";
+    cell.frame = CGRectMake(20,240,360,60);
+    NSArray *(^actions)(void) = ^{
+        return [PreviewPage(root,route)[@"rows"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"navigation == 'tap'"]];
+    };
+    XCTAssertEqual(actions().count,0u);
+    route[@"pickupCrossStreet"] = @"Lake Blvd";
+    XCTAssertEqual(actions().count,1u);
+    for (NSString *label in @[@"Oakland Gallery Cafe, Lake Blvd &, Upper Pine Hwy",
+                              @"Oakland Gallery, Other Blvd &, Upper Pine Hwy",
+                              @"Oakland Gallery, Lake Blvd &, Request ride"]) {
+        cell.label = label;
+        XCTAssertEqual(actions().count,0u);
+    }
+}
+
+- (void)testPreviewDoesNotAdvanceWithAConflictingDefault {
+    MockElement *root = [self previewEditor], *from = root.children[0], *to = root.children[1];
+    MockElement *suggestion = root.children[3];
+    suggestion.label = @"West Gallery, 18 West St, Richmond";
+    suggestion.frame = CGRectMake(20,240,360,60);
+    NSDictionary *route = [self previewRoute];
+    NSString *literal;
+    for (NSString *bundle in @[@"com.waymo.client", @"example.rides"]) {
+        from.value = @"Current location";
+        NSDictionary *page = PreviewPageWithSelections(root,route,bundle,[NSSet set]);
+        NSArray *rows = page[@"rows"];
+        NSInteger i = [[rows valueForKey:@"text"] indexOfObject:suggestion.label];
+        NSInteger j = [[rows valueForKey:@"binding"] indexOfObject:@"pickupQuery"];
+        XCTAssertTrue([rows[j][@"conflictingDefault"] boolValue]);
+        XCTAssertEqualObjects(rows[j][@"navigation"],@"focus");
+        XCTAssertNotNil(CheckedNavigation(page,page,j,route,[NSSet set],&literal));
+        XCTAssertNotNil(rows[i][@"denial"]);
+        XCTAssertNil(rows[i][@"navigation"]);
+        XCTAssertNil(CheckedNavigation(page,page,i,route,[NSSet set],&literal));
+        // An actual matching pickup makes the same destination suggestion usable.
+        from.value = route[@"pickup"];
+        NSDictionary *ready = PreviewPageWithSelections(root,route,bundle,[NSSet set]);
+        NSInteger k = [[ready[@"rows"] valueForKey:@"text"] indexOfObject:suggestion.label];
+        XCTAssertEqualObjects(ready[@"rows"][k][@"navigation"],@"tap");
+        XCTAssertNotNil(CheckedNavigation(ready,ready,k,route,[NSSet set],&literal));
+        XCTAssertNil(CheckedNavigation(ready,page,k,route,[NSSet set],&literal));
+        // Empty fields may be completed in either order.
+        from.value = nil;
+        XCTAssertEqual([self previewActions:root ofKind:@"tap"].count,1u);
+    }
+    from.placeholderValue = @"Current location";
+    to.value = route[@"dropoffQuery"];
+    XCTAssertEqual([self previewActions:root ofKind:@"tap"].count,0u);
+    from.value = route[@"pickup"];
+    XCTAssertEqual([self previewActions:root ofKind:@"tap"].count,1u);
 }
 
 - (void)testPreviewSingleFieldDestinationFirstWithoutRecents {
@@ -1597,6 +1691,62 @@
     XCTAssertNotNil(PreviewPage(root,[self previewRoute])[@"error"]);
 }
 
+- (void)testPreviewKeepsCompetingFaresAndReorderedStopsAsReadOnlyEvidence {
+    MockElement *root = [self makeRoot];
+    NSArray *labels = @[@"Destination: West Gallery", @"Pickup: North Garden",
+                        @"Wait & Save · $8.00", @"Standard", @"Now $12.00", @"Was $15.00",
+                        @"Request ride"];
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        MockElement *item = root.children[i];
+        item.elementType = i == labels.count - 1 ? 9 : 48;
+        item.label = labels[i];
+        item.frame = CGRectMake(20,100+80*i,350,54);
+    }
+    NSDictionary *route = [self previewRoute];
+    for (NSString *bundle in @[@"com.zimride.instant", @"example.rides"]) {
+        NSDictionary *page = PreviewPageWithSelections(root,route,bundle,[NSSet set]);
+        NSArray *rows = page[@"rows"];
+        XCTAssertEqualObjects([NSSet setWithArray:[rows valueForKey:@"text"]],[NSSet setWithArray:labels]);
+        NSString *literal;
+        for (NSUInteger i = 0; i < rows.count; i++) {
+            XCTAssertNil(rows[i][@"navigation"]);
+            XCTAssertNil(CheckedNavigation(page,page,i,route,[NSSet set],&literal));
+        }
+    }
+    // The native check cannot independently corroborate a split price.
+    NSString *fact = RidePreviewFact(root,@"com.zimride.instant",route[@"pickup"],route[@"dropoff"]);
+    XCTAssertTrue([fact hasPrefix:@"preview."]);
+    XCTAssertFalse([fact containsString:@"$"]);
+}
+
+- (void)testCrossedOutEvidenceRetainsOriginalRowAndCannotCorroborate {
+    MockElement *root = [self makeRoot], *fare = root.children.lastObject;
+    [root.children[0] setLabel:@"Pickup: North Garden"];
+    [root.children[1] setLabel:@"Destination: West Gallery"];
+    NSDictionary *route = [self previewRoute];
+    NSString *text = @"Lyft Standard, $19.00";
+    fare.label = text;
+    NSArray *plain = PreviewPage(root,route)[@"rows"];
+    NSInteger index = [[plain valueForKey:@"text"] indexOfObject:text];
+    XCTAssertNil(plain[index][@"struckText"]);
+    XCTAssertEqualObjects(RidePreviewFact(root,@"com.zimride.instant",route[@"pickup"],route[@"dropoff"]),@"bound:$19.00");
+
+    NSMutableAttributedString *styled = [[NSMutableAttributedString alloc] initWithString:text];
+    [styled addAttribute:NSStrikethroughStyleAttributeName value:@1 range:[text rangeOfString:@"$19.00"]];
+    fare.label = (id)styled;
+    NSArray *rows = PreviewPage(root,route)[@"rows"];
+    XCTAssertEqualObjects([rows valueForKey:@"text"],[plain valueForKey:@"text"]);
+    XCTAssertEqualObjects(rows[index][@"struckText"],(@[@"$19.00"]));
+    XCTAssertNil(rows[index][@"navigation"]);
+    XCTAssertFalse([RidePreviewFact(root,@"com.zimride.instant",route[@"pickup"],route[@"dropoff"]) containsString:@"$"]);
+
+    fare.label = @"Standard, now $15.00";
+    fare.value = (id)[[NSAttributedString alloc] initWithString:@"$19.00" attributes:@{NSStrikethroughStyleAttributeName:@1}];
+    NSDictionary *mixed = PreviewPage(root,route)[@"rows"][index];
+    XCTAssertEqualObjects(mixed[@"struckText"],(@[@"$19.00"]));
+    XCTAssertEqualObjects(mixed[@"text"],@"Standard, now $15.00 · $19.00");
+}
+
 - (void)testPreviewRefusesUntrustedInputFocusAndPrompts {
     for (int i=0; i<10; i++) {
         MockElement *root = [self previewEditor], *from = root.children[0], *to = root.children[1], *other = root.children[3];
@@ -1617,6 +1767,21 @@
         XCTAssertNotNil(page[@"error"],@"case %d",i);
         XCTAssertNil(page[@"rows"]);
     }
+}
+
+- (void)testOldRouteEditorOnlyOffersSafeBack {
+    MockElement *root = [self previewEditor], *to = root.children[1], *back = root.children[3];
+    to.value = @"Previous destination";
+    to.hasKeyboardFocus = NO;
+    [root.children removeObjectAtIndex:2];
+    back.label = @"Back";
+    back.frame = CGRectMake(10,40,44,44);
+    XCTAssertEqualObjects([[self previewActions:root] valueForKey:@"navigation"],(@[@"back"]));
+    back.identifier = @"submitOrder";
+    XCTAssertNotNil(PreviewPage(root,self.previewRoute)[@"error"]);
+    back.identifier = nil;
+    back.label = @"Request ride";
+    XCTAssertNotNil(PreviewPage(root,self.previewRoute)[@"error"]);
 }
 
 - (void)testPreviewBackSupportsNativeBarSemanticsAtOtherPositions {
@@ -1696,16 +1861,6 @@
     XCTAssertFalse([UberPreviewFact(root,@"Ferry Building",dest) hasPrefix:@"bound:"]);
 }
 
-- (void)testStackedStandardRequiresActionAndUniquePrice {
-    NSDictionary *label = @{@"label":@"standard 4",@"x":@0.79,@"y":@0.53};
-    NSDictionary *price = @{@"label":@"$21.89",@"x":@0.84,@"y":@0.50};
-    NSDictionary *select = @{@"label":@"select standard",@"x":@0.4,@"y":@0.09};
-    XCTAssertEqualObjects(VisualStandardFare(@[label,price,select]),@"$21.89");
-    XCTAssertNil(VisualStandardFare(@[label,price]));
-    XCTAssertNil(VisualStandardFare(@[label,price,select,price]));
-    XCTAssertNil(VisualStandardFare(@[label,select,@{@"label":@"$3.09",@"x":@0.85,@"y":@0.59}]));
-}
-
 - (MockElement *)singleFareRoot {
     MockElement *root = [self makeRoot];
     MockElement *action = root.children[0], *from = root.children[1], *to = root.children[2], *amount = root.children[3];
@@ -1743,7 +1898,7 @@
 
 - (void)testSingleFareRequiresOneEnabledNativeRequestAndCurrentFooter {
     NSString *a = @"North Garden", *b = @"West Gallery";
-    for (int i=0; i<9; i++) {
+    for (int i=0; i<10; i++) {
         MockElement *root = [self singleFareRoot], *request = root.children[0], *amount = root.children[3];
         switch (i) {
             case 0: request.enabled = NO; break;
@@ -1755,6 +1910,8 @@
             case 6: amount.label = @"$12.00 or $23.12"; break;
             case 7: amount.label = @"Original $23.12"; break;
             case 8: amount.label = @"$23.12/hour"; break;
+            case 9: amount.label = (id)[[NSAttributedString alloc] initWithString:@"$23.12"
+                attributes:@{NSStrikethroughStyleAttributeName:@1}]; break;
         }
         XCTAssertNil(SingleFareItinerary(root,a,b),@"case %d",i);
     }
@@ -1886,96 +2043,6 @@
     to.label = @"Dropoff: SFO Rental Car Center";
     total.label = @"$30.00 or $40.00";
     XCTAssertNil(SingleFareItinerary(root,@"Ferry Building",@"SFO Rental Car Center"));
-}
-
-- (void)testRouteCropFollowsUniqueDestination {
-    NSDictionary *anchor = @{@"label":@"Library",@"x":@.7,@"y":@.52};
-    CGRect region = RideHeaderRegion(@[anchor],@"Library");
-    XCTAssertEqualWithAccuracy(CGRectGetMidY(region),.52,.001);
-    XCTAssertTrue(CGRectContainsPoint(region,CGPointMake(.17,.52)));
-    XCTAssertTrue(CGRectIsEmpty(RideHeaderRegion(@[anchor,anchor],@"Library")));
-    XCTAssertTrue(CGRectIsEmpty(RideHeaderRegion(@[anchor],@"Park")));
-}
-
-- (void)testOrderedLyftHeaderRequiresWholeLabels {
-    NSDictionary *from = @{@"label":@"Tsar Nicoulai Caviar",@"x":@0.33,@"y":@0.89};
-    NSDictionary *to = @{@"label":@"San Francisco City Hall",@"x":@0.72,@"y":@0.89};
-    NSDictionary *combined = @{@"label":@"Tsar Nicoulai Caviar → San Francisco City Hall",@"x":@0.54,@"y":@0.89};
-    XCTAssertEqualObjects(LyftHeaderWithPlaces(@[to,from],@"Ferry Building",@"San Francisco City Hall",@[@"tsar nicoulai caviar"]),@"site0");
-    NSDictionary *split = @{@"label":@"Tsar Nicoulai Caviar →",@"x":@0.33,@"y":@0.89};
-    XCTAssertEqualObjects(LyftHeaderWithPlaces(@[split,to],@"Ferry Building",@"San Francisco City Hall",@[@"tsar nicoulai caviar"]),@"site0");
-    NSArray *moved = @[@{@"label":@"Museum",@"x":@0.25,@"y":@0.52},@{@"label":@"→",@"x":@0.5,@"y":@0.52},@{@"label":@"Library",@"x":@0.75,@"y":@0.52}];
-    XCTAssertEqualObjects(LyftHeader(moved,@"Museum",@"Library"),@"orderedStops");
-    XCTAssertEqualObjects(LyftHeader(moved,@"Library",@"Museum"),@"unmatched");
-    XCTAssertEqualObjects(LyftHeaderWithPlaces(@[combined],@"Ferry Building",@"San Francisco City Hall",@[@"tsar nicoulai caviar"]),@"site0");
-    XCTAssertEqualObjects(LyftHeader(@[combined],@"Ferry Building",@"San Francisco City Hall"),@"unmatched");
-    XCTAssertEqualObjects(LyftHeaderWithPlaces(@[combined],@"Ferry Building",@"San Francisco City Hall",@[@"tsar nicoulai caviar",@"tsar nicoulai caviar"]),@"unmatched");
-    XCTAssertEqualObjects(LyftHeader(@[combined],@"Ferry Building",@"SFO"),@"unmatched");
-    XCTAssertEqualObjects(LyftHeader(@[to,from],@"San Francisco City Hall",@"Tsar Nicoulai Caviar"),@"unmatched");
-    XCTAssertEqualObjects(LyftHeader(@[to,from,from],@"Ferry Building",@"San Francisco City Hall"),@"unmatched");
-    XCTAssertEqualObjects(LyftHeader(@[to],@"Ferry Building",@"San Francisco City Hall"),@"unmatched");
-    XCTAssertEqualObjects(LyftHeader(@[to,from],@"Tsar Nicoulai Caviar",@"San Francisco City Hall"),@"orderedStops");
-}
-
-- (void)testSeparateCurrentFareFromAverage {
-    NSDictionary *label = @{@"label":@"Standard : 4",@"x":@.785,@"y":@.535};
-    NSDictionary *select = @{@"label":@"Select Standard",@"x":@.41,@"y":@.09};
-    NSDictionary *current = @{@"label":@"W $17.30",@"x":@.822,@"y":@.504};
-    NSDictionary *average = @{@"label":@"avg. $25.18",@"x":@.817,@"y":@.482};
-    NSDictionary *other = @{@"label":@"$8.00",@"x":@.87,@"y":@.37};
-    NSArray *tile = @[label,select,other,average];
-    XCTAssertEqualObjects(VisualStandardFare([tile arrayByAddingObject:current]),@"$17.30");
-    XCTAssertNil(VisualStandardFare(tile));
-    XCTAssertNil(VisualStandardFare(@[label,select,current]));
-    XCTAssertNil(VisualStandardFare(@[label,current,average]));
-    XCTAssertNil(VisualStandardFare(@[label,select,current,average,current]));
-    XCTAssertNil(VisualStandardFare(@[label,select,current,average,average]));
-    XCTAssertNil(VisualStandardFare(@[label,select,current,@{@"label":@"avg. $19.00",@"x":@.817,@"y":@.519}]));
-    for (NSString *text in @[@"Save $9.99",@"from $5.00",@"$5.00 off",@"− $4.00",@"$4.01 $5.00",@"$4.1"]) {
-        XCTAssertNil(VisualStandardFare([tile arrayByAddingObject:@{@"label":text,@"x":@.822,@"y":@.504}]));
-    }
-}
-
-- (void)testTagIconDoesNotObscureVerifiedDiscount {
-    NSArray *base = @[@{@"label":@"Standard : 4",@"x":@.785,@"y":@.540},
-                      @{@"label":@"$10.01",@"x":@.849,@"y":@.508},
-                      @{@"label":@"$12.51",@"x":@.853,@"y":@.483},
-                      @{@"label":@"Select Standard",@"x":@.42,@"y":@.09}];
-    NSDictionary *badge = @{@"label":@"• 20% off",@"x":@.71,@"y":@.483};
-    XCTAssertEqualObjects(VisualStandardFare([base arrayByAddingObject:badge]),@"$10.01");
-    XCTAssertNil(VisualStandardFare(base));
-    XCTAssertNil(VisualStandardFare([base arrayByAddingObjectsFromArray:@[badge,badge]]));
-    for (NSString *text in @[@"• 10% off",@"up to 20% off",@"1 20% off",@"20% off next ride",@"+20%",@"120%"]) {
-        XCTAssertNil(VisualStandardFare([base arrayByAddingObject:@{@"label":text,@"x":@.71,@"y":@.483}]));
-    }
-}
-
-- (void)testBadgeCorrectionCannotChangePricePercentageOrLocation {
-    NSDictionary *standard = @{@"label":@"Standard : 4",@"x":@.785,@"y":@.555};
-    NSDictionary *current = @{@"label":@"$9.54",@"x":@.85,@"y":@.525};
-    NSDictionary *prior = @{@"label":@"$11.92",@"x":@.853,@"y":@.498};
-    NSDictionary *button = @{@"label":@"Select Standard",@"x":@.409,@"y":@.087};
-    NSDictionary *raw = @{@"label":@"20% oft",@"x":@.726,@"y":@.498};
-    NSDictionary *corrected = @{@"label":@"20% off",@"x":@.726,@"y":@.498};
-    NSArray *rows = @[standard,current,prior,button,raw];
-    XCTAssertNil(VisualStandardFare(rows));
-    XCTAssertEqualObjects(FareWithCorrectedBadge(rows,@[corrected]),@"$9.54");
-    XCTAssertNil(FareWithCorrectedBadge(rows,@[corrected,corrected]));
-    XCTAssertNil(FareWithCorrectedBadge(rows,@[@{@"label":@"20% off",@"x":@.726,@"y":@.65}]));
-    XCTAssertNil(FareWithCorrectedBadge(rows,@[@{@"label":@"21% off",@"x":@.726,@"y":@.498}]));
-    XCTAssertNil(FareWithCorrectedBadge(@[standard,prior,button,raw],@[corrected,current]));
-    XCTAssertNil(FareWithCorrectedBadge(@[standard,current,prior,raw],@[corrected]));
-}
-
-- (void)testDiscountedStandardNeedsConsistentAmounts {
-    NSDictionary *label = @{@"label":@"Standard 4",@"x":@0.79,@"y":@0.56};
-    NSDictionary *price = @{@"label":@"$18.00",@"x":@0.84,@"y":@0.52};
-    NSDictionary *old = @{@"label":@"$20.00",@"x":@0.84,@"y":@0.50};
-    NSDictionary *select = @{@"label":@"Select Standard",@"x":@0.45,@"y":@0.09};
-    NSDictionary *discount = @{@"label":@"10%",@"x":@0.74,@"y":@0.50};
-    XCTAssertEqualObjects(VisualStandardFare(@[label,price,select,discount,old]),@"$18.00");
-    XCTAssertNil(VisualStandardFare(@[label,price,select,discount]));
-    XCTAssertNil(VisualStandardFare(@[label,price,select,old,@{@"label":@"25%",@"x":@0.74,@"y":@0.50}]));
 }
 
 - (void)testVerifiedShutterOnly {

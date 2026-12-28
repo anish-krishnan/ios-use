@@ -186,12 +186,15 @@ struct LivePanel: View {
             ForEach(fares) { fare in
                 if fare.id != fares.first?.id { Divider() }
                 HStack(alignment:.firstTextBaseline,spacing:9) {
-                    Image(systemName:fare.verified ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .foregroundStyle(fare.verified ? Color(red:0.09,green:0.43,blue:0.3) : Color(red:0.63,green:0.36,blue:0.05))
+                    if !fare.verified && !fare.isObservation {
+                        Image(systemName:"exclamationmark.circle").foregroundStyle(Color(red:0.63,green:0.36,blue:0.05))
+                    }
                     VStack(alignment:.leading,spacing:4) {
                         Text(fare.title).font(.subheadline.bold())
                             .foregroundStyle(fare.lowest ? Color(red:0.05,green:0.39,blue:0.27) : ink)
-                        Text(fare.note).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        if !fare.tripNote.isEmpty {
+                            Text(fare.tripNote).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                        }
                     }
                     Spacer(minLength:4)
                     VStack(alignment:.trailing,spacing:4) {
@@ -209,7 +212,8 @@ struct LivePanel: View {
 
     private func exchange(_ id:UUID,_ question:String,_ calls:[String],_ answer:String,_ details:[String],_ fares:[FareRow],running:Bool,sources:[WebHit] = [],
                           evidence:[PhoneResult.Fact] = []) -> some View {
-        VStack(alignment:.leading,spacing:13) {
+        let summary = FareRow.tableSummary(answer,rows:fares,facts:evidence)
+        return VStack(alignment:.leading,spacing:13) {
             HStack {
                 Spacer(minLength:30)
                 Text(question).padding(.vertical,12).padding(.horizontal,16).background(ink,in:RoundedRectangle(cornerRadius:20)).foregroundStyle(.white)
@@ -243,7 +247,7 @@ struct LivePanel: View {
             }
             HStack(alignment:.center, spacing:8) {
                 if running { ProgressView().controlSize(.small) }
-                Text(verbatim:answer).font(.body.weight(.medium)).accessibilityIdentifier("live.status")
+                Text(verbatim:summary).font(.body.weight(.medium)).accessibilityIdentifier("live.status")
             }
             if !fares.isEmpty { fareList(fares) }
             if !sources.isEmpty {
@@ -263,7 +267,11 @@ struct LivePanel: View {
                     }
                 }.padding(15).background(.white,in:RoundedRectangle(cornerRadius:17))
             }
-            ForEach(details.indices,id:\.self) { index in Text(verbatim:details[index]).font(.callout).textSelection(.enabled) }
+            ForEach(details.indices,id:\.self) { index in
+                if fares.isEmpty || !summary.hasPrefix(details[index] + " · ") {
+                    Text(verbatim:details[index]).font(.callout).textSelection(.enabled)
+                }
+            }
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 }

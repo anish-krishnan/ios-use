@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Use your current pickup to check fares in the ride apps you name. Maps resolves the location and Sol reads the trip details.</string>
     <key>NSAlarmKitUsageDescription</key>
     <string>Start timers you request and alert you when they finish, even in Silent mode.</string>
 </dict></plist>

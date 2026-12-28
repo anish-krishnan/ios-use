@@ -13,6 +13,6 @@ xcrun clang -fobjc-arc -fmodules -framework Foundation -framework CoreGraphics -
 xcrun xctest "$root/Screen.xctest"
 xcrun swiftc -swift-version 5 -target arm64-apple-macos27.0 -I "$dev/usr/lib" -L "$dev/usr/lib" \
   -F "$frameworks" -Xlinker -rpath -Xlinker "$frameworks" -Xlinker -bundle -module-name Planner \
-  Live/*.swift Tests/LiveTests.swift Tests/ResponseTests.swift Tests/WebLookupTests.swift Tests/PreviewEvidenceTests.swift \
+  Live/*.swift Tests/LiveTests.swift Tests/ResponseTests.swift Tests/StreamTests.swift Tests/WebLookupTests.swift Tests/PreviewEvidenceTests.swift \
   -o "$root/Planner.xctest/Contents/MacOS/Planner"
 xcrun xctest "$root/Planner.xctest"

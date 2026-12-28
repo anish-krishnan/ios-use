@@ -814,7 +814,13 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
             // tap consumes this capability for the rest of the session.
             NSString *kind = action[@"navigation"], *binding = action[@"binding"];
             if (location) _selectedPlaces = nil;
-            else if ([kind isEqual:@"tap"] && binding) [_selectedPlaces addObject:binding];
+            else if ([kind isEqual:@"tap"] && binding) {
+                [_selectedPlaces addObject:binding];
+                // The destination tap retained the approved native default on
+                // both checked snapshots. The chooser must still match the fix.
+                if ([_previewRoute[@"pickupSource"] isEqual:@"current"] && [binding isEqual:@"dropoffQuery"] &&
+                    [action[@"keepsCurrentPickup"] boolValue]) [_selectedPlaces addObject:@"pickupQuery"];
+            }
             else if ([kind isEqual:@"type"]) [_selectedPlaces removeObject:binding];
             else if ([kind isEqual:@"back"] || [kind isEqual:@"tap"]) [_selectedPlaces removeAllObjects];
         }
@@ -942,96 +948,6 @@ static NSDictionary *clockPage(id root, CGRect *bar, NSString *title, CGRect *ta
             }];
             return [self allowed] ? data : nil;
         } @catch (NSException *exception) { return nil; }
-    }
-}
-
-// Images and raw rows stay in this pool. Only fixed flags and an optional
-// unverified price token return to the local UI. OCR never grants permission.
-- (NSString *)visualCheck:(NSString *)bundle pickup:(NSString *)pickup dropoff:(NSString *)dropoff {
-    @autoreleasepool {
-        @try {
-            if (![_lastVerified isEqual:bundle] || ![@[@"com.ubercab.UberClient",@"com.zimride.instant",@"com.waymo.client"] containsObject:bundle])
-                return @"blocked";
-            id front = [self soleApp:bundle pid:_lastPID];
-            if (!front) return @"focus";
-            id root = [self tree:front];
-            if (!root) return @"unreadable";
-            NSString *check = RidePreviewFact(root,bundle,pickup,dropoff);
-            if (![check hasPrefix:@"preview."] && ![check hasPrefix:@"bound:"]) return check;
-            if (![self soleApp:bundle pid:_lastPID]) return @"focus";
-            UIImage *image = [self captureScreen];
-            if (![self soleApp:bundle pid:_lastPID]) return @"focus";
-            if (!image.CGImage) return @"noImage";
-            VNRecognizeTextRequest *request = [VNRecognizeTextRequest new];
-            request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-            request.usesLanguageCorrection = NO;
-            request.regionOfInterest = CGRectMake(0,0,1,1);
-            VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image.CGImage options:@{}];
-            if (![handler performRequests:@[request] error:nil]) return @"visionUnavailable";
-            BOOL first = NO, second = NO, cost = NO, searchField = NO, airport = NO;
-            NSMutableArray *lines = [NSMutableArray array];
-            for (VNRecognizedTextObservation *box in request.results) {
-                VNRecognizedText *candidate = [box topCandidates:1].firstObject;
-                if (candidate.confidence < 0.7 || CGRectGetMidY(box.boundingBox)>0.94 || CGRectGetMidY(box.boundingBox)<0.025) continue;
-                NSString *line = candidate.string.lowercaseString;
-                if ([line rangeOfString:@"password|sign in|log in|passcode|verification code" options:NSRegularExpressionSearch].location != NSNotFound) return @"prompt";
-                if (candidate.confidence >= 0.85) {
-                    [lines addObject:@{@"label":line,@"x":@(CGRectGetMidX(box.boundingBox)),
-                                       @"y":@(CGRectGetMidY(box.boundingBox)),@"w":@(box.boundingBox.size.width)}];
-                }
-                first |= pickup.length && [line containsString:pickup.lowercaseString];
-                second |= dropoff.length && [line containsString:dropoff.lowercaseString];
-                airport |= [line containsString:@"airport"] || [line containsString:@"sfo"];
-                searchField |= [line containsString:@"where to"] || [line containsString:@"destination"] || [line containsString:@"search"];
-                cost |= [line rangeOfString:@"[$][0-9]{1,4}[.][0-9]{2}" options:NSRegularExpressionSearch].location != NSNotFound;
-            }
-            if (![self soleApp:bundle pid:_lastPID]) return @"focus";
-            NSString *status = [NSString stringWithFormat:@"vision.%d.%d.%d.%d.%d",first,second,airport,cost,searchField];
-            if ([bundle isEqual:@"com.zimride.instant"]) {
-                NSString *header = LyftHeaderWithPlaces(lines,pickup,dropoff,self.pickupLabels ?: @[]);
-                if ([header isEqual:@"unmatched"] && cost && second && pickup.length && dropoff.length) {
-                    // Reread the image locally with language correction only for
-                    // names. It cannot supply an amount or authorize an input.
-                    VNRecognizeTextRequest *names = [VNRecognizeTextRequest new];
-                    names.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-                    names.usesLanguageCorrection = YES;
-                    // Use the destination's baseline to isolate small text from
-                    // map annotations. Never feed an expected name to Vision.
-                    CGRect region = RideHeaderRegion(lines,dropoff);
-                    if (!CGRectIsEmpty(region)) names.regionOfInterest = region;
-                    if ([handler performRequests:@[names] error:nil]) {
-                        NSMutableArray *labels = [NSMutableArray array];
-                        for (VNRecognizedTextObservation *box in names.results) {
-                            VNRecognizedText *name = [box topCandidates:1].firstObject;
-                            if (name.confidence<0.85) continue;
-                            [labels addObject:@{@"label":name.string.lowercaseString,@"x":@(CGRectGetMidX(box.boundingBox)),@"y":@(CGRectGetMidY(box.boundingBox))}];
-                        }
-                        header = LyftHeaderWithPlaces(labels,pickup,dropoff,self.pickupLabels ?: @[]);
-                    }
-                    if (![self soleApp:bundle pid:_lastPID] || ![self allowed]) return @"focus";
-                }
-                status = [status stringByAppendingFormat:@".%@",header];
-            }
-            NSString *price = [bundle isEqual:@"com.zimride.instant"] ? VisualStandardFare(lines) : nil;
-            if (!price && cost && [bundle isEqual:@"com.zimride.instant"] && [self allowed]) {
-                // Re-read noisy badge lettering, keeping every price and
-                // numeric percentage from the uncorrected pass.
-                VNRecognizeTextRequest *retry = [VNRecognizeTextRequest new];
-                retry.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-                retry.usesLanguageCorrection = YES;
-                if ([handler performRequests:@[retry] error:nil]) {
-                    NSMutableArray *badges = [NSMutableArray array];
-                    for (VNRecognizedTextObservation *box in retry.results) {
-                        VNRecognizedText *word = [box topCandidates:1].firstObject;
-                        if (word.confidence < .85 || ![word.string containsString:@"%"]) continue;
-                        [badges addObject:@{@"label":word.string.lowercaseString,@"x":@(CGRectGetMidX(box.boundingBox)),@"y":@(CGRectGetMidY(box.boundingBox))}];
-                    }
-                    price = FareWithCorrectedBadge(lines,badges);
-                }
-                if (![self soleApp:bundle pid:_lastPID] || ![self allowed]) return @"focus";
-            }
-            return price ? [status stringByAppendingFormat:@"|%@",price] : status;
-        } @catch (NSException *exception) { return @"visionUnavailable"; }
     }
 }
 

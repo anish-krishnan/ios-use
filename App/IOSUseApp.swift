@@ -44,6 +44,9 @@ struct Dashboard: View {
             if !liveTestStarted && CommandLine.arguments.contains("--connect-sol") {
                 liveTestStarted = true
                 agent.showChatGPT = true
+            } else if !liveTestStarted && CommandLine.arguments.contains("--bench-sol-policies") {
+                liveTestStarted = true
+                agent.contractTest(policies:true)
             } else if !liveTestStarted && CommandLine.arguments.contains("--check-sol-contracts") {
                 liveTestStarted = true
                 agent.contractTest()
